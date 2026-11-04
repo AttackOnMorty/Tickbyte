@@ -161,23 +161,33 @@ final class DaySparklinePlot: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        let plotBounds = bounds.insetBy(dx: 2, dy: 2)
+
         guard case .points(let points) = state else {
             drawState(ifUnavailable: state)
             return
         }
-        guard points.count > 1,
-              let low = points.min(),
-              let high = points.max() else {
-            drawState("[LOADING]")
-            return
+
+        switch PanelText.Chart.marks(points: points) {
+        case .none:
+            drawState(PanelText.Chart.open)
+        case .dot:
+            // First print of the day sits on the left so the second close does not
+            // jump it across the plot. No range yet, so the mark is vertically centred.
+            drawPrintDot(at: NSPoint(x: plotBounds.minX, y: plotBounds.midY))
+        case .line(let values):
+            drawLine(values, in: plotBounds)
         }
+    }
+
+    private func drawLine(_ points: [Double], in plotBounds: NSRect) {
+        guard let low = points.min(), let high = points.max() else { return }
 
         let path = NSBezierPath()
         path.lineWidth = 1.5
         path.lineJoinStyle = .round
         path.lineCapStyle = .round
 
-        let plotBounds = bounds.insetBy(dx: 2, dy: 2)
         let range = high - low
         var lastPoint = NSPoint.zero
         for (index, value) in points.enumerated() {
@@ -193,10 +203,16 @@ final class DaySparklinePlot: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             NothingTheme.Palette.textDisplay.setStroke()
             path.stroke()
+        }
+        drawPrintDot(at: lastPoint)
+    }
+
+    private func drawPrintDot(at point: NSPoint) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
             let radius: CGFloat = 2
             let dot = NSBezierPath(ovalIn: NSRect(
-                x: lastPoint.x - radius,
-                y: lastPoint.y - radius,
+                x: point.x - radius,
+                y: point.y - radius,
                 width: radius * 2,
                 height: radius * 2
             ))
@@ -207,9 +223,9 @@ final class DaySparklinePlot: NSView {
 
     private func drawState(ifUnavailable state: PanelSnapshot.DayChart) {
         if case .unavailable = state {
-            drawState("[NO DATA]")
+            drawState(PanelText.Chart.unavailable)
         } else {
-            drawState("[LOADING]")
+            drawState(PanelText.Chart.loading)
         }
     }
 

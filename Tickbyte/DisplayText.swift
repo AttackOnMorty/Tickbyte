@@ -91,6 +91,28 @@ enum PanelText {
         case .flat: return .disabled
         }
     }
+
+    /// Copy and marks for the UTC-day sparkline. Zero closes after a successful
+    /// fetch is a new session, not a load; one close is a print without a path.
+    enum Chart {
+        static let loading = "[LOADING]"
+        static let unavailable = "[NO DATA]"
+        static let open = "[OPEN]"
+
+        enum Marks: Equatable {
+            case none
+            case dot
+            case line([Double])
+        }
+
+        static func marks(points: [Double]) -> Marks {
+            switch points.count {
+            case 0: return .none
+            case 1: return .dot
+            default: return .line(points)
+            }
+        }
+    }
 }
 
 /// Which coin sits in the hero slot. Pure set math so the panel can stay a dumb view.

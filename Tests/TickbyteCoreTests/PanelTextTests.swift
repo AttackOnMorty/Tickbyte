@@ -97,4 +97,23 @@ final class PanelTextTests: XCTestCase {
         XCTAssertEqual(change.text, PriceFormatter.placeholder)
         XCTAssertEqual(change.direction, .flat)
     }
+
+    // MARK: chart
+
+    func testEmptyDayIsANewSessionNotALoad() {
+        XCTAssertEqual(PanelText.Chart.marks(points: []), .none)
+        XCTAssertEqual(PanelText.Chart.open, "[OPEN]")
+    }
+
+    func testSingleCloseIsAPrintWithoutAPath() {
+        XCTAssertEqual(PanelText.Chart.marks(points: [65_000]), .dot)
+    }
+
+    func testTwoOrMoreClosesAreASparkline() {
+        XCTAssertEqual(PanelText.Chart.marks(points: [65_000, 65_100]), .line([65_000, 65_100]))
+        XCTAssertEqual(
+            PanelText.Chart.marks(points: [1, 2, 3]),
+            .line([1, 2, 3])
+        )
+    }
 }
