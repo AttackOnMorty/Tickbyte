@@ -92,6 +92,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             name: .connectionStateChanged,
             object: nil
         )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(systemDidWake(_:)),
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func systemDidWake(_ notification: Notification) {
+        webSocketManager.reconnectAll()
     }
 
     // MARK: - Status bar
@@ -100,8 +110,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         statusBarTimer = Timer.scheduledTimer(withTimeInterval: AppConfiguration.UI.statusBarUpdateInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.updateStatusBarTitle()
-                // The open panel ticks with the bar, not per trade: in a fast market the
-                // feed prints more prices a second than the display shows frames.
+                // The open panel ticks with the bar, not per message.
                 if self?.webSocketManager.isPanelVisible == true {
                     self?.refreshPanel()
                 }

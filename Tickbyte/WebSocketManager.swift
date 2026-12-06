@@ -10,20 +10,22 @@ enum WebSocketError: Error {
     case networkError(Error)
 }
 
-/// A Binance `@trade` message. Decodes only the price (`p`) into a typed struct, chosen for
-/// type-safety over an untyped `[String: Any]` cast. (JSONDecoder still parses the whole
-/// payload, so the cost is comparable to JSONSerialization — this is a clarity win, not a
-/// speed one.)
-struct TradeMessage: Decodable {
+/// A Binance `@miniTicker` message. Decodes only the last price (`c`) into a typed struct,
+/// chosen for type-safety over an untyped `[String: Any]` cast.
+///
+/// The mini ticker pushes once a second — the rate the UI refreshes at. The `@trade`
+/// stream it replaced pushed every trade, 50+ a second for BTC in an ordinary market, and
+/// decoding them all on the main actor kept the app at 10–60% CPU with the panel closed.
+struct TickerMessage: Decodable {
     let price: String
 
-    private enum CodingKeys: String, CodingKey { case price = "p" }
+    private enum CodingKeys: String, CodingKey { case price = "c" }
 
     private static let decoder = JSONDecoder()
 
     static func price(fromJSON text: String) -> String? {
         guard let data = text.data(using: .utf8),
-              let message = try? decoder.decode(TradeMessage.self, from: data) else {
+              let message = try? decoder.decode(TickerMessage.self, from: data) else {
             return nil
         }
         return message.price
@@ -102,10 +104,8 @@ class WebSocketManager {
     let availableSymbols = SymbolCatalog.supported
 
     /// Set by the panel controller as it opens and closes. Connection changes are only
-    /// published while the panel is visible (F7). Trades are never published: the UI reads
-    /// prices on its own 1 Hz tick, because BTC can print over a hundred distinct prices a
-    /// second — faster than the display refreshes — and redrawing per trade made the
-    /// figures flicker and ghost.
+    /// published while the panel is visible (F7). Prices are never published: the UI reads
+    /// them on its own 1 Hz tick, so a message never triggers a redraw of its own.
     var isPanelVisible = false
 
     private var webSocketTasks: [String: URLSessionWebSocketTask] = [:]
@@ -225,7 +225,7 @@ class WebSocketManager {
     }
 
     private func connectWebSocket(for symbol: String) {
-        guard let url = URL(string: "\(AppConfiguration.API.binanceWebSocketURL)/\(symbol)@trade") else {
+        guard let url = URL(string: "\(AppConfiguration.API.binanceWebSocketURL)/\(symbol)@miniTicker") else {
             logger.error("Invalid WebSocket URL for symbol: \(symbol)")
             updateConnectionState(for: symbol, state: .error(.invalidURL))
             return
@@ -333,7 +333,7 @@ class WebSocketManager {
     private func handleIncomingData(_ text: String, for symbol: String) {
         guard selectedSymbols.contains(symbol) else { return }
 
-        guard let priceStr = TradeMessage.price(fromJSON: text) else {
+        guard let priceStr = TickerMessage.price(fromJSON: text) else {
             logger.error("Failed to parse WebSocket data for \(symbol)")
             return
         }
@@ -347,6 +347,23 @@ class WebSocketManager {
         if isPanelVisible { // F7: closed panel reads state via the 1 Hz status-bar timer instead
             NotificationCenter.default.post(name: .connectionStateChanged, object: nil)
         }
+    }
+
+    /// After sleep every socket is suspect: a connection that died while the Mac slept
+    /// still reads `.connected` until the next keepalive ping fails, and until then its
+    /// frozen price would pass for live. Drop them all and start fresh — and refetch the
+    /// day, which may have rolled over while asleep.
+    func reconnectAll() {
+        logger.info("Reconnecting all WebSockets")
+        for (symbol, task) in webSocketTasks {
+            // Removed before the new socket opens, so this task's cancellation callback
+            // fails the current-socket check and is ignored.
+            task.cancel(with: .goingAway, reason: nil)
+            webSocketTasks.removeValue(forKey: symbol)
+        }
+        reconnectAttempts.removeAll()
+        connectWebSockets()
+        Task { await fetchAllPrices() }
     }
 
     func disconnectWebSockets() {

@@ -40,8 +40,8 @@ Both `AppDelegate` and `WebSocketManager` are `@MainActor`. **All mutable state 
 
 ### Data flow
 
-1. At launch `WebSocketManager` REST-fetches prices for the **selected** symbols only, then opens a `@trade` WebSocket per selected symbol. Prices for all supported coins are refreshed (debounced) when the panel opens.
-2. Live trade messages update `prices` and notify no one. One 1 Hz timer refreshes the status-bar title and, while it is open (`isPanelVisible`), the panel. **Do not redraw per trade:** in a fast market BTC prints 100+ distinct prices a second — more than the display has frames — and per-trade redraws made the panel figures flicker and ghost.
+1. At launch `WebSocketManager` REST-fetches prices for the **selected** symbols only, then opens a `@miniTicker` WebSocket per selected symbol. Prices for all supported coins are refreshed (debounced) when the panel opens.
+2. Ticker messages (one a second) update `prices` and notify no one. One 1 Hz timer refreshes the status-bar title and, while it is open (`isPanelVisible`), the panel. **Do not go back to `@trade`:** it pushes every trade — 50+ a second for BTC in an ordinary market — and decoding them on the main actor kept the app at 10–60% CPU with the panel closed, for a UI that only shows one price a second.
 3. Status bar title: lists every selected coin (BTC and ETH). Rebuilt every 1s by a timer, but `button.attributedTitle` is only assigned when the title actually changed. `StatusBarText.Title` is `Equatable` so a *colour-only* change (an item going stale at the same price) still counts as a change.
 4. Panel: every view is built once in `TickerPanelView.init` for the fixed symbol list and refreshed in place through `update(with:)` — never rebuilt. `AppDelegate` resolves a `PanelSnapshot` and hands it over; the view holds no market state, exactly as the menu it replaced did not.
 
@@ -49,6 +49,8 @@ Both `AppDelegate` and `WebSocketManager` are `@MainActor`. **All mutable state 
 
 - **Reconnect:** exponential backoff with a ceiling (`BackoffPolicy`, base 5s → cap 60s); a successful connect resets the attempt counter.
 - **Half-open detection:** a dead connection delivers neither data nor an error, so a ping timer (`pingInterval` = 30s) pings every active socket; a ping error triggers the same failure path as a receive error.
+- **Wake:** a socket that died during sleep still reads `.connected` until its next ping fails, so on `NSWorkspace.didWakeNotification` every socket is dropped and reopened (`reconnectAll`) and the day refetched.
+- **Market-data hosts:** `data-api.binance.vision` and `data-stream.binance.vision`, not `api.binance.com` / `stream.binance.com` — those answer US addresses with HTTP 451, and the app is sold there.
 - **Stale-callback guard:** socket callbacks act only if the firing task is *identically* (`===`) the current socket for that symbol (`WebSocketPlan.isCurrentSocket`). A callback from a socket already replaced by a healthy reconnect is ignored — this prevents a stale teardown from killing the live connection.
 
 ### Pure logic (the testable core)

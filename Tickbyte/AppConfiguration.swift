@@ -9,8 +9,11 @@ import Foundation
 
 struct AppConfiguration {
     struct API {
-        static let binanceBaseURL = "https://api.binance.com/api/v3"
-        static let binanceWebSocketURL = "wss://stream.binance.com:9443/ws"
+        /// Binance's market-data-only hosts. `api.binance.com` and `stream.binance.com`
+        /// refuse US addresses (HTTP 451); these serve the same public endpoints and
+        /// streams without the restriction.
+        static let binanceBaseURL = "https://data-api.binance.vision/api/v3"
+        static let binanceWebSocketURL = "wss://data-stream.binance.vision/ws"
     }
 
     struct UI {
