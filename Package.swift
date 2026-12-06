@@ -7,7 +7,8 @@ import PackageDescription
 // app's logic can be exercised with `swift test` (xcodebuild's IDE plugins are broken
 // in this environment). It compiles the *same* source files the Xcode target uses — no
 // duplicated code. TickbyteApp.swift is excluded because its `@main` entry point is
-// only valid in an executable target and is not needed to test the logic.
+// only valid in an executable target and is not needed to test the logic. Fonts/ and
+// Paper/ are resource directories, not source.
 let package = Package(
     name: "Tickbyte",
     platforms: [.macOS(.v13)],
@@ -22,14 +23,16 @@ let package = Package(
                 "Preview Content",
                 "Tickbyte.entitlements",
                 "Fonts",
+                "Paper",
             ],
             sources: [
                 "WebSocketManager.swift",
                 "AppConfiguration.swift",
                 "AppDelegate.swift",
                 "DisplayText.swift",
-                "NothingControls.swift",
-                "NothingTheme.swift",
+                "Ink.swift",
+                "LooseleafControls.swift",
+                "LooseleafTheme.swift",
                 "PriceFormatter.swift",
                 "TickerPanel.swift",
                 "WebSocketPlan.swift",

@@ -2,7 +2,6 @@ import Foundation
 import os.log
 
 extension Notification.Name {
-    static let priceUpdated = Notification.Name("PriceUpdated")
     static let connectionStateChanged = Notification.Name("ConnectionStateChanged")
 }
 
@@ -93,6 +92,8 @@ class WebSocketManager {
     /// Stored raw so the colour decision parses the number directly instead of
     /// round-tripping a formatted string — do not pre-format here.
     var priceChanges: [String: String] = [:]
+    /// When each price was last written. A lost feed shows this beside its frozen price.
+    var priceTimes: [String: Date] = [:]
     var dayChartPoints: [String: [DayChartPoint]] = [:]
     var unavailableDayCharts: Set<String> = []
     var connectionStates: [String: ConnectionState] = [:]
@@ -100,10 +101,11 @@ class WebSocketManager {
     /// The fixed set of coins the app supports (mirrors the old `availableCurrencies`).
     let availableSymbols = SymbolCatalog.supported
 
-    /// Set by the panel controller as it opens and closes. Live trade updates are only
-    /// published while the panel is visible — when it's closed the 1 Hz status-bar timer is
-    /// the only consumer and reads state directly, so a per-trade notification would be
-    /// wasted work (F7).
+    /// Set by the panel controller as it opens and closes. Connection changes are only
+    /// published while the panel is visible (F7). Trades are never published: the UI reads
+    /// prices on its own 1 Hz tick, because BTC can print over a hundred distinct prices a
+    /// second — faster than the display refreshes — and redrawing per trade made the
+    /// figures flicker and ghost.
     var isPanelVisible = false
 
     private var webSocketTasks: [String: URLSessionWebSocketTask] = [:]
@@ -157,13 +159,14 @@ class WebSocketManager {
             // the status bar reads state via its timer, and the menu refreshes explicitly
             // after its on-open fetch batch — posting per symbol caused redundant refreshes.
             // The socket owns last price. REST lastPrice only seeds a hole or a
-            // socket-less coin — overwriting a live print made the hero twitch on open.
+            // socket-less coin — overwriting a live print made the price twitch on open.
             if WebSocketPlan.restShouldWritePrice(
                 hasPrice: prices[symbol] != nil,
                 hasLiveSocket: webSocketTasks[symbol] != nil
             ) {
                 prices[symbol] = PriceFormatter.price(ticker.lastPrice)
-            }
+                priceTimes[symbol] = Date()
+    }
             priceChanges[symbol] = ticker.priceChangePercent
         } catch {
             logger.error("Failed to fetch UTC trading-day ticker for \(symbol): \(error.localizedDescription)")
@@ -336,10 +339,7 @@ class WebSocketManager {
         }
 
         prices[symbol] = PriceFormatter.price(priceStr)
-        if isPanelVisible { // F7: only refresh the panel when it is actually on screen
-            // F5: name the changed symbol so the delegate refreshes just that one row.
-            NotificationCenter.default.post(name: .priceUpdated, object: symbol)
-        }
+        priceTimes[symbol] = Date()
     }
 
     private func updateConnectionState(for symbol: String, state: ConnectionState) {

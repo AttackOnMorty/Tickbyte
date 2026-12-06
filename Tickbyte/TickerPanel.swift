@@ -3,19 +3,22 @@
 //  Tickbyte
 //
 //  The dropdown. A borderless panel rather than an `NSMenu` or an `NSPopover`: both of
-//  those impose a system material, a shadow and a fixed row shape, and the design calls
-//  for a flat surface with one hairline border and no shadow at all.
+//  those impose a system material, a shadow and a fixed row shape, and the design is a
+//  sheet of paper — torn, taped, casting its own warm shadow.
 //
 //  Like the menu it replaces, the panel renders state handed to it and owns none — every
 //  view is built once and refreshed in place.
 //
 
 import AppKit
-import QuartzCore
+
+private typealias Palette = LooseleafTheme.Palette
+private typealias Metric = LooseleafTheme.Metric
+private typealias TypeSize = LooseleafTheme.TypeSize
 
 /// Everything the panel needs to draw itself, already resolved by the caller.
 struct PanelSnapshot {
-    enum DayChart {
+    enum DayChart: Equatable {
         case loading
         case unavailable
         case points([Double])
@@ -23,274 +26,136 @@ struct PanelSnapshot {
 
     struct Coin {
         let symbol: String
-        let pair: String
+        /// "BTC" — the same code the menu bar shows, so the two read as one thing.
+        let code: String
         let price: String
         let change: PanelText.Change
         let dayChart: DayChart
+        let status: PanelText.Status
+        /// Nil while live.
+        let tag: String?
     }
 
-    /// The focused coin sits in the hero slot; the rest become compact rows.
-    let focusedSymbol: String
-    let feedStatus: PanelText.Status
     let coins: [Coin]
-}
-
-extension PanelText.Status {
-    var color: NSColor {
-        switch self {
-        case .live: return NothingTheme.Palette.successOnPaper
-        case .sync: return NothingTheme.Palette.warning
-        case .lost: return NothingTheme.Palette.accent
-        }
-    }
-}
-
-extension PanelText.ColorRole {
-    var color: NSColor {
-        switch self {
-        case .success: return NothingTheme.Palette.successOnPaper
-        case .accent: return NothingTheme.Palette.accent
-        case .disabled: return NothingTheme.Palette.textDisabled
-        }
-    }
+    /// One vertical scale for every coin's chart.
+    let chartScale: Sparkline.Scale?
 }
 
 @MainActor
 protocol TickerPanelViewDelegate: AnyObject {
     func panelViewDidRequestQuit(_ view: TickerPanelView)
-    func panelView(_ view: TickerPanelView, didFocus symbol: String)
 }
 
-// MARK: - Hero
+// MARK: - Coin
 
-/// The one primary on the board: Space Mono price and a UTC-day sparkline.
-/// Quote and window stay off the number — `BTC/USDT` already names the pair.
-/// Pair is `--label` (11). Change is `--body` (16) — a value, not a second label.
-final class HeroCoinView: NSView {
-    private let pairLabel: NothingLabel
-    private let changeLabel: NothingLabel
-    private let priceLabel: NothingLabel
-    private let dayChartView: DayChartView
+/// One coin, all at the same weight: the code (with a state tag only when the feed needs
+/// attention), the price and its change on one baseline, then the day in ink. A feed that
+/// is not live turns its figures to pencil — the last known value, visibly not ticking.
+final class CoinView: NSView {
+    private let codeLabel = InkLabel(
+        font: LooseleafTheme.hand(size: TypeSize.value, weight: .bold),
+        color: Palette.ink
+    )
+    private let tagView = StateTagView()
+    private let priceLabel = InkLabel(
+        font: LooseleafTheme.hand(size: TypeSize.hero, weight: .bold),
+        color: Palette.ink
+    )
+    private let changeLabel = InkLabel(
+        font: LooseleafTheme.hand(size: TypeSize.value, weight: .bold),
+        color: Palette.pencil,
+        alignment: .right
+    )
+    private let sparkline: SparklineView
 
-    init() {
-        pairLabel = NothingLabel(
-            font: NothingTheme.data(size: NothingTheme.TypeSize.label),
-            color: NothingTheme.Palette.textSecondary,
-            tracking: NothingTheme.labelTracking
-        )
-        changeLabel = NothingLabel(
-            font: NothingTheme.data(size: NothingTheme.TypeSize.value),
-            color: NothingTheme.Palette.textDisabled,
-            alignment: .right
-        )
-        priceLabel = NothingLabel(
-            font: NothingTheme.data(size: NothingTheme.TypeSize.hero),
-            color: NothingTheme.Palette.textDisplay
-        )
-        dayChartView = DayChartView()
+    init(symbol: String) {
+        sparkline = SparklineView(seed: symbol)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
         changeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         priceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for view in [pairLabel, changeLabel, priceLabel, dayChartView] {
+        let head = NSView()
+        head.translatesAutoresizingMaskIntoConstraints = false
+        head.addSubview(codeLabel)
+        head.addSubview(tagView)
+        for view in [head, priceLabel, changeLabel, sparkline] {
             addSubview(view)
         }
         NSLayoutConstraint.activate([
-            pairLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            pairLabel.topAnchor.constraint(equalTo: topAnchor),
-
-            changeLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            changeLabel.firstBaselineAnchor.constraint(equalTo: pairLabel.firstBaselineAnchor),
-            changeLabel.leadingAnchor.constraint(
-                greaterThanOrEqualTo: pairLabel.trailingAnchor,
-                constant: NothingTheme.Metric.sm
-            ),
+            head.leadingAnchor.constraint(equalTo: leadingAnchor),
+            head.trailingAnchor.constraint(equalTo: trailingAnchor),
+            head.topAnchor.constraint(equalTo: topAnchor),
+            head.heightAnchor.constraint(equalToConstant: Metric.headHeight),
+            codeLabel.leadingAnchor.constraint(equalTo: head.leadingAnchor),
+            codeLabel.centerYAnchor.constraint(equalTo: head.centerYAnchor),
+            tagView.trailingAnchor.constraint(equalTo: head.trailingAnchor),
+            tagView.centerYAnchor.constraint(equalTo: head.centerYAnchor),
+            tagView.leadingAnchor.constraint(greaterThanOrEqualTo: codeLabel.trailingAnchor, constant: 8),
 
             priceLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            priceLabel.topAnchor.constraint(
-                equalTo: pairLabel.bottomAnchor,
-                constant: NothingTheme.Metric.sm
-            ),
-            priceLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-
-            dayChartView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            dayChartView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            dayChartView.topAnchor.constraint(
-                equalTo: priceLabel.bottomAnchor,
-                constant: NothingTheme.Metric.md
-            ),
-            dayChartView.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func update(with coin: PanelSnapshot.Coin) {
-        pairLabel.text = coin.pair
-        changeLabel.text = coin.change.text
-        changeLabel.textColor = PanelText.changeColorRole(coin.change.direction).color
-        priceLabel.text = coin.price
-        dayChartView.state = coin.dayChart
-    }
-}
-
-// MARK: - Compact row
-
-/// Secondary coin: one stat row. Click promotes it into the hero slot.
-/// Pair is `--label` (11). Price and change stay `--body` (16).
-final class CompactCoinView: NSControl {
-    private let pairLabel: NothingLabel
-    private let priceLabel: NothingLabel
-    private let changeLabel: NothingLabel
-
-    private(set) var symbol: String = ""
-
-    init() {
-        pairLabel = NothingLabel(
-            font: NothingTheme.data(size: NothingTheme.TypeSize.label),
-            color: NothingTheme.Palette.textSecondary,
-            tracking: NothingTheme.labelTracking
-        )
-        priceLabel = NothingLabel(
-            font: NothingTheme.data(size: NothingTheme.TypeSize.value),
-            color: NothingTheme.Palette.textPrimary
-        )
-        changeLabel = NothingLabel(
-            font: NothingTheme.data(size: NothingTheme.TypeSize.value),
-            color: NothingTheme.Palette.textDisabled,
-            alignment: .right
-        )
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        focusRingType = .exterior
-        setAccessibilityRole(.button)
-
-        changeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        priceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        pairLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for view in [pairLabel, priceLabel, changeLabel] {
-            addSubview(view)
-        }
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(greaterThanOrEqualToConstant: NothingTheme.Metric.buttonTarget),
-
-            pairLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
-            pairLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-
+            priceLabel.topAnchor.constraint(equalTo: head.bottomAnchor, constant: Metric.figuresGap),
             changeLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            changeLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            changeLabel.firstBaselineAnchor.constraint(equalTo: priceLabel.firstBaselineAnchor),
+            changeLabel.leadingAnchor.constraint(greaterThanOrEqualTo: priceLabel.trailingAnchor, constant: 8),
 
-            priceLabel.trailingAnchor.constraint(
-                equalTo: changeLabel.leadingAnchor,
-                constant: -NothingTheme.Metric.md
-            ),
-            priceLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            pairLabel.trailingAnchor.constraint(
-                lessThanOrEqualTo: priceLabel.leadingAnchor,
-                constant: -NothingTheme.Metric.sm
-            ),
+            sparkline.leadingAnchor.constraint(equalTo: leadingAnchor),
+            sparkline.trailingAnchor.constraint(equalTo: trailingAnchor),
+            sparkline.topAnchor.constraint(equalTo: priceLabel.bottomAnchor, constant: Metric.chartGap),
+            sparkline.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        addTrackingArea(NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self
-        ))
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var acceptsFirstResponder: Bool { true }
-    override var focusRingMaskBounds: NSRect { bounds.insetBy(dx: -2, dy: -2) }
-
-    override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 4, yRadius: 4).fill()
-    }
-
-    func update(with coin: PanelSnapshot.Coin) {
-        symbol = coin.symbol
-        pairLabel.text = coin.pair
+    func update(with coin: PanelSnapshot.Coin, chartScale: Sparkline.Scale?) {
+        let live = coin.status == .live
+        let changeRole = PanelText.changeColorRole(coin.change.direction)
+        codeLabel.text = coin.code
+        tagView.update(status: coin.status, text: coin.tag)
         priceLabel.text = coin.price
+        priceLabel.textColor = live ? Palette.ink : Palette.pencil
         changeLabel.text = coin.change.text
-        changeLabel.textColor = PanelText.changeColorRole(coin.change.direction).color
-        setAccessibilityLabel("Show \(coin.pair)")
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        sendAction(action, to: target)
-    }
-
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36 || event.charactersIgnoringModifiers == " " {
-            sendAction(action, to: target)
-        } else {
-            super.keyDown(with: event)
-        }
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        pairLabel.textColor = NothingTheme.Palette.textPrimary
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        pairLabel.textColor = NothingTheme.Palette.textSecondary
+        changeLabel.textColor = live ? changeRole.color : Palette.pencil
+        sparkline.content = SparklineView.Content(
+            chart: coin.dayChart,
+            endColor: changeRole,
+            status: coin.status,
+            scale: chartScale
+        )
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel([coin.code, coin.price, coin.change.text, coin.tag].compactMap { $0 }.joined(separator: ", "))
     }
 }
 
 // MARK: - Panel content
 
 final class TickerPanelView: NSView {
-    private typealias Metric = NothingTheme.Metric
-
     weak var delegate: TickerPanelViewDelegate?
 
-    private let wordmarkLabel = NothingLabel(
-        font: NothingTheme.body(size: NothingTheme.TypeSize.label),
-        color: NothingTheme.Palette.textDisabled
-    )
-    private let statusLabel = NothingLabel(
-        font: NothingTheme.data(size: NothingTheme.TypeSize.label),
-        color: NothingTheme.Palette.textDisabled,
-        tracking: NothingTheme.labelTracking
-    )
-    private let heroSection = HeroCoinView()
-    private var compactRows: [CompactCoinView] = []
+    private let sheet = PaperSheetView(seed: "tickbyte")
+    private var coinViews: [String: CoinView] = [:]
 
-    /// - Parameter symbols: every supported coin, in a fixed order. One hero and
-    ///   `count - 1` compact rows are built once — the panel is never rebuilt.
+    /// - Parameter symbols: every supported coin, in a fixed order. One block per coin is
+    ///   built once — the panel is never rebuilt.
     init(symbols: [String]) {
         super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = NothingTheme.Metric.cornerRadius
-        layer?.borderWidth = NothingTheme.Metric.hairline
-        applyChrome()
-
         buildLayout(symbols: symbols)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var wantsUpdateLayer: Bool { true }
-
-    override func updateLayer() { applyChrome() }
-
-    override func viewDidChangeEffectiveAppearance() {
-        needsDisplay = true
-    }
-
-    private func applyChrome() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NothingTheme.Palette.panel.cgColor
-            layer?.borderColor = NothingTheme.Palette.borderVisible.cgColor
-        }
-    }
+    override var isOpaque: Bool { false }
 
     // MARK: Layout
 
     private func buildLayout(symbols: [String]) {
+        let insets = Metric.shadowInsets
+        addSubview(sheet)
+
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -298,41 +163,40 @@ final class TickerPanelView: NSView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: Metric.panelWidth),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Metric.padding),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Metric.padding),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: Metric.padding),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Metric.padding),
+            widthAnchor.constraint(equalToConstant: Metric.paperWidth + insets.left + insets.right),
+            sheet.leadingAnchor.constraint(equalTo: leadingAnchor),
+            sheet.trailingAnchor.constraint(equalTo: trailingAnchor),
+            sheet.topAnchor.constraint(equalTo: topAnchor),
+            sheet.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: insets.left + Metric.paddingSide),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -(insets.right + Metric.paddingSide)),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: insets.top + Metric.paddingTop),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -(insets.bottom + Metric.paddingBottom)),
         ])
 
-        addFullWidth(heroSection, to: stack)
-        stack.setCustomSpacing(Metric.sectionGap, after: heroSection)
-
-        compactRows = (0..<max(symbols.count - 1, 0)).map { _ in
-            let row = CompactCoinView()
-            row.target = self
-            row.action = #selector(compactClicked(_:))
-            addFullWidth(row, to: stack)
-            stack.setCustomSpacing(Metric.md, after: row)
-            return row
+        for symbol in symbols {
+            let view = CoinView(symbol: symbol)
+            coinViews[symbol] = view
+            addFullWidth(view, to: stack)
+            stack.setCustomSpacing(Metric.coinGap, after: view)
         }
-        if let lastRow = compactRows.last {
-            stack.setCustomSpacing(Metric.xl, after: lastRow)
-        } else {
-            stack.setCustomSpacing(Metric.xl, after: heroSection)
+        if let last = symbols.last.flatMap({ coinViews[$0] }) {
+            stack.setCustomSpacing(Metric.footerGap, after: last)
         }
 
-        let quit = NothingTextButton(
-            text: "[ QUIT ]",
-            font: NothingTheme.data(size: NothingTheme.TypeSize.label),
-            color: NothingTheme.Palette.textSecondary,
-            activeColor: NothingTheme.Palette.textPrimary,
-            tracking: NothingTheme.labelTracking
-        )
+        let quit = InkButton(title: "Quit", seed: "quit")
         quit.target = self
         quit.action = #selector(quitClicked)
-        quit.heightAnchor.constraint(greaterThanOrEqualToConstant: Metric.buttonTarget).isActive = true
-        addFullWidth(makeFooterRow(quit: quit), to: stack)
+        let footer = NSView()
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        footer.addSubview(quit)
+        NSLayoutConstraint.activate([
+            // The button's box sits `overhang` inside its bounds; align the box, not the view.
+            quit.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: InkButton.overhang),
+            quit.topAnchor.constraint(equalTo: footer.topAnchor, constant: -InkButton.overhang),
+            quit.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: InkButton.overhang),
+        ])
+        addFullWidth(footer, to: stack)
     }
 
     private func addFullWidth(_ view: NSView, to stack: NSStackView) {
@@ -340,62 +204,11 @@ final class TickerPanelView: NSView {
         view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
     }
 
-    /// Wordmark, exceptional feed state, and the app action share one quiet footer.
-    private func makeFooterRow(quit: NSView) -> NSView {
-        let container = NSView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-        wordmarkLabel.text = PanelText.wordmark
-        container.addSubview(wordmarkLabel)
-        container.addSubview(statusLabel)
-        container.addSubview(quit)
-        NSLayoutConstraint.activate([
-            wordmarkLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            wordmarkLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            statusLabel.leadingAnchor.constraint(
-                equalTo: wordmarkLabel.trailingAnchor,
-                constant: Metric.md
-            ),
-            statusLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            quit.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            quit.leadingAnchor.constraint(
-                greaterThanOrEqualTo: statusLabel.trailingAnchor,
-                constant: Metric.sm
-            ),
-            quit.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            container.heightAnchor.constraint(greaterThanOrEqualTo: quit.heightAnchor),
-        ])
-        return container
-    }
-
     // MARK: Refresh
 
     func update(with snapshot: PanelSnapshot) {
-        let statusText = snapshot.feedStatus.footerText
-        statusLabel.text = statusText ?? ""
-        statusLabel.isHidden = statusText == nil
-        if statusText != nil {
-            statusLabel.textColor = snapshot.feedStatus.color
-        }
-
-        let symbols = snapshot.coins.map(\.symbol)
-        let board = PanelBoard.arrange(focused: snapshot.focusedSymbol, symbols: symbols)
-        let bySymbol = Dictionary(uniqueKeysWithValues: snapshot.coins.map { ($0.symbol, $0) })
-
-        if let heroSymbol = board.hero, let coin = bySymbol[heroSymbol] {
-            heroSection.update(with: coin)
-            heroSection.isHidden = false
-        } else {
-            heroSection.isHidden = true
-        }
-
-        for (row, symbol) in zip(compactRows, board.compact) {
-            if let coin = bySymbol[symbol] {
-                row.update(with: coin)
-                row.isHidden = false
-            }
-        }
-        for row in compactRows.dropFirst(board.compact.count) {
-            row.isHidden = true
+        for coin in snapshot.coins {
+            coinViews[coin.symbol]?.update(with: coin, chartScale: snapshot.chartScale)
         }
     }
 
@@ -404,16 +217,13 @@ final class TickerPanelView: NSView {
     @objc private func quitClicked() {
         delegate?.panelViewDidRequestQuit(self)
     }
-
-    @objc private func compactClicked(_ sender: CompactCoinView) {
-        guard !sender.symbol.isEmpty else { return }
-        delegate?.panelView(self, didFocus: sender.symbol)
-    }
 }
 
 // MARK: - Panel window
 
-/// A borderless, shadowless window anchored under the status item. `NSPanel` (rather than
+/// A borderless window anchored under the status item. It casts no system shadow — the
+/// sheet draws its own warm one — and pins the light appearance, because paper does not
+/// invert. `NSPanel` (rather than
 /// `NSWindow`) so it can take key input for Escape without activating the app.
 final class TickerPanel: NSPanel {
     init(contentView: NSView) {
@@ -429,6 +239,7 @@ final class TickerPanel: NSPanel {
         backgroundColor = .clear
         isOpaque = false
         hasShadow = false
+        appearance = NSAppearance(named: .aqua)
         isMovableByWindowBackground = false
         // Clicking the menu bar deactivates the app, so `hidesOnDeactivate` would close
         // the panel a moment before the status item's action reopened it — the panel could
@@ -495,15 +306,26 @@ final class TickerPanelController {
         onClose?()
     }
 
+    /// Hangs the sheet — not the window, which also holds the shadow and the tape's
+    /// overhang — from the menu bar's bottom edge, centred on the status item and kept
+    /// clear of the screen edges. The tape then sits on the seam.
+    ///
+    /// The bar's edge is not the button's: the button is shorter than the bar (about 7pt
+    /// short on a notched display), so hanging from it pushed the sheet into the bar.
+    /// The top of the screen's visible frame is the bar's bottom; when the bar auto-hides
+    /// that is the screen top, and the status item's own window is the better bound.
     private func position(size: NSSize, under button: NSStatusBarButton) {
         guard let window = button.window else { return }
+        let insets = LooseleafTheme.Metric.shadowInsets
         let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
         var x = anchor.midX - size.width / 2
+        var barBottom = window.frame.minY
         if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
-            let margin = NothingTheme.Metric.sm
-            x = min(max(x, visible.minX + margin), visible.maxX - size.width - margin)
+            let margin = LooseleafTheme.Metric.screenMargin
+            x = min(max(x, visible.minX + margin - insets.left), visible.maxX - margin - size.width + insets.right)
+            barBottom = min(barBottom, visible.maxY)
         }
-        panel.setFrameOrigin(NSPoint(x: x, y: anchor.minY - NothingTheme.Metric.panelOffset - size.height))
+        panel.setFrameOrigin(NSPoint(x: x, y: barBottom + insets.top - size.height))
     }
 
     private func installMonitors() {

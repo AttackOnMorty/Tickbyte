@@ -19,20 +19,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusBarTimer: Timer?
     private var lastStatusTitle: StatusBarText.Title?
     private var lastPanelFetch: Date?
-    /// Which coin occupies the panel's hero slot. Persisted so the board survives a
-    /// relaunch. Loaded through the `SymbolCatalog` whitelist like every stored symbol.
-    private var focusedSymbol: String {
-        didSet {
-            UserDefaults.standard.set(focusedSymbol, forKey: AppConfiguration.UserDefaultsKeys.focusedSymbol)
-        }
-    }
-
-    override init() {
-        let stored = UserDefaults.standard.string(forKey: AppConfiguration.UserDefaultsKeys.focusedSymbol)
-        focusedSymbol = SymbolCatalog.validSymbols(from: [stored].compactMap { $0 }).first
-            ?? SymbolCatalog.supported[0]
-        super.init()
-    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         logger.info("Application launching...")
@@ -103,13 +89,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(dataDidChange(_:)),
-            name: .priceUpdated,
-            object: nil
-        )
-
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(dataDidChange(_:)),
             name: .connectionStateChanged,
             object: nil
         )
@@ -121,6 +100,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         statusBarTimer = Timer.scheduledTimer(withTimeInterval: AppConfiguration.UI.statusBarUpdateInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.updateStatusBarTitle()
+                // The open panel ticks with the bar, not per trade: in a fast market the
+                // feed prints more prices a second than the display shows frames.
+                if self?.webSocketManager.isPanelVisible == true {
+                    self?.refreshPanel()
+                }
             }
         }
     }
@@ -136,8 +120,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         button.attributedTitle = attributedStatusTitle(title)
     }
 
-    /// The glance shows every selected coin, in catalog order. The panel's hero slot
-    /// is independent — promoting a coin there does not hide the other from the bar.
+    /// The glance shows every selected coin, in catalog order.
     private func createStatusBarTitle() -> StatusBarText.Title {
         let items = webSocketManager.selectedSymbols.compactMap { symbol -> StatusBarText.Item? in
             guard let price = webSocketManager.prices[symbol] else { return nil }
@@ -155,20 +138,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return StatusBarText.make(items: items)
     }
 
-    /// One size and one opaque ink for code and price (`NothingTheme.MenuBar` explains
+    /// One size and one opaque ink for code and price (`LooseleafTheme.MenuBar` explains
     /// why the bar gets no secondary grey); a failed item dims as a whole.
     private func attributedStatusTitle(_ title: StatusBarText.Title) -> NSAttributedString {
         let result = NSMutableAttributedString(
             string: title.text,
             attributes: [
-                .font: NothingTheme.data(size: NothingTheme.TypeSize.menuBar),
-                .foregroundColor: NothingTheme.MenuBar.ink,
+                .font: LooseleafTheme.mono(size: LooseleafTheme.TypeSize.menuBar),
+                .foregroundColor: LooseleafTheme.MenuBar.ink,
             ]
         )
         for range in title.staleRanges {
             result.addAttribute(
                 .foregroundColor,
-                value: NothingTheme.MenuBar.stale,
+                value: LooseleafTheme.MenuBar.stale,
                 range: range
             )
         }
@@ -195,14 +178,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makeSnapshot() -> PanelSnapshot {
-        let symbols = webSocketManager.availableSymbols
-        return PanelSnapshot(
-            focusedSymbol: focusedSymbol,
-            feedStatus: PanelText.feedStatus(
-                states: symbols.map { webSocketManager.connectionStates[$0] }
-            ),
-            coins: symbols.map(coin(for:))
-        )
+        let coins = webSocketManager.availableSymbols.map(coin(for:))
+        let series = coins.compactMap { coin -> [Double]? in
+            if case .points(let closes) = coin.dayChart { return closes }
+            return nil
+        }
+        return PanelSnapshot(coins: coins, chartScale: Sparkline.scale(for: series))
     }
 
     private func coin(for symbol: String) -> PanelSnapshot.Coin {
@@ -215,12 +196,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             dayChart = .loading
         }
 
+        let status = PanelText.status(state: webSocketManager.connectionStates[symbol])
         return PanelSnapshot.Coin(
             symbol: symbol,
-            pair: PanelText.pair(for: symbol),
+            code: SymbolCatalog.displayCode(for: symbol),
             price: webSocketManager.prices[symbol] ?? PriceFormatter.placeholder,
             change: PanelText.change(fromRaw: webSocketManager.priceChanges[symbol] ?? ""),
-            dayChart: dayChart
+            dayChart: dayChart,
+            status: status,
+            tag: PanelText.tag(for: status, lastTrade: webSocketManager.priceTimes[symbol])
         )
     }
 
@@ -231,8 +215,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         panelController.toggle(relativeTo: button)
     }
 
-    /// Live data changed. Only the open panel needs refreshing; when it is closed the 1 Hz
-    /// status-bar timer already covers the visible UI, so we do nothing (F6).
+    /// A feed connected, dropped or reconnected. Shown at once rather than on the next tick;
+    /// only the open panel needs it — when closed the 1 Hz timer covers the visible UI (F6).
     @objc private func dataDidChange(_ notification: Notification) {
         guard webSocketManager.isPanelVisible else { return }
         refreshPanel()
@@ -245,11 +229,5 @@ extension AppDelegate: TickerPanelViewDelegate {
         statusBarTimer?.invalidate()
         webSocketManager.disconnectWebSockets()
         NSApplication.shared.terminate(nil)
-    }
-
-    func panelView(_ view: TickerPanelView, didFocus symbol: String) {
-        guard SymbolCatalog.supported.contains(symbol), symbol != focusedSymbol else { return }
-        focusedSymbol = symbol
-        refreshPanel()
     }
 }

@@ -1,0 +1,7 @@
+# Board is a sheet of Looseleaf paper
+
+The Board moves from the Nothing system to [Looseleaf](https://github.com/kevintngo/looseleaf): one sheet of slip stock with its fine paper tooth, torn along the top and held up by masking tape, with ink lines and Kevin Sans type. Looseleaf is a React + Tailwind library, so it is not used — its tokens, font, paper textures and seeded ink geometry are ported to AppKit (`LooseleafTheme`, `Ink`, `LooseleafControls`). The menu bar keeps Space Mono and its single ink: it is a system surface, not paper. The Board is light only.
+
+Both coins get an equal block — code, price and change on one baseline, UTC-day sparkline — replacing the hero slot and the click-to-promote compact row (0001's hero, and `focusedSymbol`, go with it). Anything the reader already knows is cut: the app name, the `Binance · USDT` legend, per-chart axes, high/low/open labels, a change arrow, a `LIVE` tag. Feed state appears only when it needs attention.
+
+**Considered:** a WebView running the library itself — rejected, a browser engine for a menu-bar ticker. Graph and dot-grid stock — rejected, grid lines compete with the sparkline, the only drawing on the page. Plain slip without tooth — rejected, it reads as a web card rather than paper. Cold-press paper (the author's blog) — rejected, its grain blurs 10pt labels. Looseleaf's popover spacing (16pt) — rejected as cramped for two charts; the Board uses its Card spacing (24pt). A wordmark in the footer — rejected; the button says `Quit`.

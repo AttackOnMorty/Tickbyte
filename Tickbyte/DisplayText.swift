@@ -9,62 +9,62 @@
 import Foundation
 
 /// Text for the panel. The panel owns colour and layout; this owns the words, so the
-/// wording rules (instrument-panel labels, signed percentages, placeholders) can be
-/// tested without a live socket.
+/// wording rules (state tags, signed percentages, placeholders) can be tested without a
+/// live socket.
 enum PanelText {
-    static let wordmark = "TICKBYTE"
-
-    /// "btcusdt" -> "BTC/USDT". The quote asset is spelled out here — the panel has the
-    /// room the menu bar does not.
-    static func pair(for symbol: String) -> String {
-        let code = SymbolCatalog.displayCode(for: symbol)
-        let quote = quoteAsset(for: symbol)
-        return quote.isEmpty ? code : "\(code)/\(quote)"
+    /// One socket's health, as the panel shows it beside that coin.
+    enum Status: Equatable {
+        case live
+        case connecting
+        case lost
     }
 
-    /// Adjacent unit for the hero price. Empty when the pair has no known quote.
-    static func quoteAsset(for symbol: String) -> String {
-        symbol.hasSuffix("usdt") ? "USDT" : ""
-    }
-
-    /// Four-letter instrument states, all the same width so the header never reflows.
-    enum Status: String {
-        case live = "LIVE"
-        case sync = "SYNC"
-        case lost = "LOST"
-
-        /// A healthy feed is self-evident from the moving market data. Reserve the
-        /// footer for states that need attention instead of confirming routine success.
-        var footerText: String? {
-            self == .live ? nil : "[\(rawValue)]"
-        }
-    }
-
+    /// Not-yet-connected counts as connecting, not lost: a socket that has never failed
+    /// is still on its way — the same rule the menu bar uses for dimming.
     static func status(state: ConnectionState?) -> Status {
         switch state {
         case .connected: return .live
-        case .connecting: return .sync
-        case .disconnected, .error, .none: return .lost
+        case .connecting, .none: return .connecting
+        case .disconnected, .error: return .lost
         }
     }
 
-    /// The panel has one feed indicator rather than repeating a status beside every
-    /// instrument. It only claims LIVE when every visible socket is healthy.
-    static func feedStatus(states: [ConnectionState?]) -> Status {
-        guard !states.isEmpty else { return .lost }
-        if states.allSatisfy({ status(state: $0) == .live }) { return .live }
-        if states.contains(where: { status(state: $0) == .lost }) { return .lost }
-        return .sync
+    /// The tag beside a coin's code. A healthy feed is self-evident from the ticking
+    /// price, so `live` has none; only states that need attention are labelled. A lost
+    /// feed says when its last trade arrived, so the frozen price can be judged.
+    static func tag(for status: Status, lastTrade: Date?, timeZone: TimeZone = .current) -> String? {
+        switch status {
+        case .live: return nil
+        case .connecting: return "CONNECTING"
+        case .lost:
+            guard let lastTrade else { return "LOST" }
+            return "LOST · \(clockTime(lastTrade, timeZone: timeZone))"
+        }
+    }
+
+    /// Stamped across a lost coin's chart.
+    static let lostStamp = "NO FEED"
+
+    private static let clockFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
+    private static func clockTime(_ date: Date, timeZone: TimeZone) -> String {
+        clockFormatter.timeZone = timeZone
+        return clockFormatter.string(from: date)
     }
 
     enum Direction {
         case up, down, flat
     }
 
-    /// Status colour roles, kept as names so the AppKit layer can map them to tokens
-    /// without the colour decision living in a view.
+    /// Colour roles, kept as names so the AppKit layer maps them to tokens without the
+    /// colour decision living in a view.
     enum ColorRole {
-        case success, accent, disabled
+        case red, green, pencil
     }
 
     struct Change {
@@ -72,8 +72,8 @@ enum PanelText {
         let direction: Direction
     }
 
-    /// The sign and the colour carry the direction — no arrow glyph, which would have to
-    /// be a filled triangle. Zero is flat, not up: a print of `+0.00%` is not a move.
+    /// The sign and the colour carry the direction — no arrow, which would be a third
+    /// encoding of the same fact. Zero is flat, not up: a print of `+0.00%` is not a move.
     static func change(fromRaw raw: String) -> Change {
         guard let value = PriceFormatter.percentValue(raw) else {
             return Change(text: PriceFormatter.placeholder, direction: .flat)
@@ -82,22 +82,22 @@ enum PanelText {
         return Change(text: PriceFormatter.percent(raw), direction: direction)
     }
 
-    /// Tape: red marks an advance, green a decline. Zero stays disabled —
-    /// it is not a move (ADR 0003).
+    /// Tape: red marks an advance, green a decline. Zero stays pencil — it is not a
+    /// move (ADR 0003).
     static func changeColorRole(_ direction: Direction) -> ColorRole {
         switch direction {
-        case .up: return .accent
-        case .down: return .success
-        case .flat: return .disabled
+        case .up: return .red
+        case .down: return .green
+        case .flat: return .pencil
         }
     }
 
     /// Copy and marks for the UTC-day sparkline. Zero closes after a successful
     /// fetch is a new session, not a load; one close is a print without a path.
     enum Chart {
-        static let loading = "[LOADING]"
-        static let unavailable = "[NO DATA]"
-        static let open = "[OPEN]"
+        static let loading = "LOADING"
+        static let unavailable = "NO DATA"
+        static let open = "OPEN"
 
         enum Marks: Equatable {
             case none
@@ -112,22 +112,6 @@ enum PanelText {
             default: return .line(points)
             }
         }
-    }
-}
-
-/// Which coin sits in the hero slot. Pure set math so the panel can stay a dumb view.
-enum PanelBoard {
-    struct Arrangement: Equatable {
-        let hero: String?
-        let compact: [String]
-    }
-
-    static func arrange(focused: String?, symbols: [String]) -> Arrangement {
-        guard let first = symbols.first else {
-            return Arrangement(hero: nil, compact: [])
-        }
-        let hero = focused.flatMap { symbols.contains($0) ? $0 : nil } ?? first
-        return Arrangement(hero: hero, compact: symbols.filter { $0 != hero })
     }
 }
 
@@ -153,7 +137,7 @@ enum StatusBarText {
     struct Title: Equatable {
         let text: String
         /// Ticker codes of live items. The bar currently draws these in the same ink as
-        /// the prices (`NothingTheme.MenuBar`); the split is kept so the title stays a
+        /// the prices (`LooseleafTheme.MenuBar`); the split is kept so the title stays a
         /// structured description rather than a string to be re-parsed.
         let codeRanges: [NSRange]
         /// Prices of live items.
