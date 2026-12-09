@@ -131,6 +131,23 @@ final class InkTests: XCTestCase {
 
     func testNoLineMeansNoScale() {
         XCTAssertNil(Sparkline.scale(for: [[], [100]]))
+        XCTAssertNil(Sparkline.sharedSpan(for: [[], [100]]))
+    }
+
+    func testSharedSpanMatchesWidestCoinAndCentersEachCoinIndependently() {
+        // Coin A rises +2%, Coin B falls -1%: shared span is 2% (also minimumSpan),
+        // and each coin centers around its own midpoint rather than pushing Coin B to the bottom.
+        let up = [100.0, 102.0]
+        let down = [100.0, 99.0]
+        let span = Sparkline.sharedSpan(for: [up, down])
+        XCTAssertEqual(span ?? .nan, 2.0, accuracy: 1e-9)
+
+        let upScale = Sparkline.scale(for: up, sharedSpan: span!)
+        let downScale = Sparkline.scale(for: down, sharedSpan: span!)
+        XCTAssertEqual(upScale?.low ?? .nan, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(upScale?.high ?? .nan, 2.0, accuracy: 1e-9)
+        XCTAssertEqual(downScale?.low ?? .nan, -1.5, accuracy: 1e-9)
+        XCTAssertEqual(downScale?.high ?? .nan, 0.5, accuracy: 1e-9)
     }
 
     func testPointsSitOnTheSharedScaleHigherAtTheTop() {

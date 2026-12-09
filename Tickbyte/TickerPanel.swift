@@ -17,32 +17,42 @@ private typealias Metric = LooseleafTheme.Metric
 private typealias TypeSize = LooseleafTheme.TypeSize
 
 /// Everything the panel needs to draw itself, already resolved by the caller.
-struct PanelSnapshot {
+struct PanelSnapshot: Equatable {
     enum DayChart: Equatable {
         case loading
         case unavailable
         case points([Double])
     }
 
-    struct Coin {
+    struct Coin: Equatable {
         let symbol: String
         /// "BTC" — the same code the menu bar shows, so the two read as one thing.
         let code: String
+        /// "USDT" — the quote currency for the pair.
+        let quote: String?
         let price: String
+        let priceValue: Double?
         let change: PanelText.Change
+        let changeValue: Double?
         let dayChart: DayChart
+        /// Centered vertical scale computed from the board's shared percentage span.
+        let chartScale: Sparkline.Scale?
         let status: PanelText.Status
         /// Nil while live.
         let tag: String?
     }
 
     let coins: [Coin]
-    /// One vertical scale for every coin's chart.
-    let chartScale: Sparkline.Scale?
+    /// Which coin(s) are pinned to the menu bar.
+    let menuBarDisplay: MenuBarDisplay
+    /// Active advance/decline colour convention.
+    let colorScheme: PanelText.ChangeColorScheme
 }
 
 @MainActor
 protocol TickerPanelViewDelegate: AnyObject {
+    func panelView(_ view: TickerPanelView, didSelectMenuBarDisplay display: MenuBarDisplay)
+    func panelViewDidToggleColorScheme(_ view: TickerPanelView)
     func panelViewDidRequestQuit(_ view: TickerPanelView)
 }
 
@@ -56,28 +66,39 @@ final class CoinView: NSView {
         font: LooseleafTheme.hand(size: TypeSize.value, weight: .bold),
         color: Palette.ink
     )
+    private let quoteLabel = InkLabel(
+        font: LooseleafTheme.hand(size: TypeSize.label),
+        color: Palette.pencilText,
+        tracking: LooseleafTheme.labelTracking
+    )
     private let tagView = StateTagView()
-    private let priceLabel = InkLabel(
+    private let priceLabel = RollingNumberView(
         font: LooseleafTheme.hand(size: TypeSize.hero, weight: .bold),
         color: Palette.ink
     )
-    private let changeLabel = InkLabel(
+    private let changeLabel = RollingNumberView(
         font: LooseleafTheme.hand(size: TypeSize.value, weight: .bold),
         color: Palette.pencil,
         alignment: .right
     )
     private let sparkline: SparklineView
+    private var lastCoin: PanelSnapshot.Coin?
+    private var lastColorScheme: PanelText.ChangeColorScheme?
 
     init(symbol: String) {
         sparkline = SparklineView(seed: symbol)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
 
         changeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         priceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        sparkline.toolTip = PanelText.chartTooltip
         let head = NSView()
         head.translatesAutoresizingMaskIntoConstraints = false
         head.addSubview(codeLabel)
+        head.addSubview(quoteLabel)
         head.addSubview(tagView)
         for view in [head, priceLabel, changeLabel, sparkline] {
             addSubview(view)
@@ -89,9 +110,11 @@ final class CoinView: NSView {
             head.heightAnchor.constraint(equalToConstant: Metric.headHeight),
             codeLabel.leadingAnchor.constraint(equalTo: head.leadingAnchor),
             codeLabel.centerYAnchor.constraint(equalTo: head.centerYAnchor),
+            quoteLabel.leadingAnchor.constraint(equalTo: codeLabel.trailingAnchor, constant: Metric.quoteGap),
+            quoteLabel.firstBaselineAnchor.constraint(equalTo: codeLabel.firstBaselineAnchor),
             tagView.trailingAnchor.constraint(equalTo: head.trailingAnchor),
             tagView.centerYAnchor.constraint(equalTo: head.centerYAnchor),
-            tagView.leadingAnchor.constraint(greaterThanOrEqualTo: codeLabel.trailingAnchor, constant: 8),
+            tagView.leadingAnchor.constraint(greaterThanOrEqualTo: quoteLabel.trailingAnchor, constant: 8),
 
             priceLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
             priceLabel.topAnchor.constraint(equalTo: head.bottomAnchor, constant: Metric.figuresGap),
@@ -109,24 +132,49 @@ final class CoinView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func update(with coin: PanelSnapshot.Coin, chartScale: Sparkline.Scale?) {
+    func update(with coin: PanelSnapshot.Coin, colorScheme: PanelText.ChangeColorScheme) {
+        guard coin != lastCoin || colorScheme != lastColorScheme else { return }
+        let prevCoin = lastCoin
+        lastCoin = coin
+        lastColorScheme = colorScheme
+
         let live = coin.status == .live
-        let changeRole = PanelText.changeColorRole(coin.change.direction)
-        codeLabel.text = coin.code
+        let changeRole = PanelText.changeColorRole(coin.change.direction, scheme: colorScheme)
+        if prevCoin?.code != coin.code {
+            codeLabel.text = coin.code
+        }
+        if prevCoin?.quote != coin.quote {
+            if let quote = coin.quote {
+                quoteLabel.isHidden = false
+                quoteLabel.text = "/\u{2009}\(quote)"
+            } else {
+                quoteLabel.isHidden = true
+                quoteLabel.text = ""
+            }
+        }
         tagView.update(status: coin.status, text: coin.tag)
-        priceLabel.text = coin.price
+        let animateRoll = window?.isVisible == true
         priceLabel.textColor = live ? Palette.ink : Palette.pencil
-        changeLabel.text = coin.change.text
+        priceLabel.setText(coin.price, numericValue: coin.priceValue, animated: animateRoll)
         changeLabel.textColor = live ? changeRole.color : Palette.pencil
+        changeLabel.setText(coin.change.text, numericValue: coin.changeValue, animated: animateRoll)
         sparkline.content = SparklineView.Content(
             chart: coin.dayChart,
             endColor: changeRole,
             status: coin.status,
-            scale: chartScale
+            scale: coin.chartScale
         )
-        setAccessibilityElement(true)
-        setAccessibilityRole(.group)
-        setAccessibilityLabel([coin.code, coin.price, coin.change.text, coin.tag].compactMap { $0 }.joined(separator: ", "))
+        if prevCoin?.code != coin.code || prevCoin?.quote != coin.quote
+            || prevCoin?.price != coin.price || prevCoin?.change.text != coin.change.text
+            || prevCoin?.tag != coin.tag {
+            setAccessibilityLabel(PanelText.accessibilityLabel(
+                code: coin.code,
+                quote: coin.quote,
+                price: coin.price,
+                changeText: coin.change.text,
+                tag: coin.tag
+            ))
+        }
     }
 }
 
@@ -137,6 +185,14 @@ final class TickerPanelView: NSView {
 
     private let sheet = PaperSheetView(seed: "tickbyte")
     private var coinViews: [String: CoinView] = [:]
+    private let menuBarOptions = MenuBarDisplay.allCases
+    private lazy var menuBarToggle = InkToggleGroup(
+        options: menuBarOptions.map { InkToggleGroup.Option(title: $0.title) },
+        selectedIndex: menuBarOptions.firstIndex(of: .all) ?? 0,
+        seed: "menubar-toggle"
+    )
+    private let colorSchemeButton = InkColorSchemeButton(scheme: .greenUp, seed: "color-scheme")
+    private let quitButton = InkButton(title: "QUIT", seed: "quit", style: .quiet)
 
     /// - Parameter symbols: every supported coin, in a fixed order. One block per coin is
     ///   built once — the panel is never rebuilt.
@@ -181,20 +237,55 @@ final class TickerPanelView: NSView {
             stack.setCustomSpacing(Metric.coinGap, after: view)
         }
         if let last = symbols.last.flatMap({ coinViews[$0] }) {
-            stack.setCustomSpacing(Metric.footerGap, after: last)
+            stack.setCustomSpacing(Metric.separatorGapTop, after: last)
         }
 
-        let quit = InkButton(title: "Quit", seed: "quit")
-        quit.target = self
-        quit.action = #selector(quitClicked)
+        let separator = InkSeparator(seed: "footer-rule")
+        addFullWidth(separator, to: stack)
+        stack.setCustomSpacing(Metric.separatorGapBottom, after: separator)
+
+        menuBarToggle.toolTip = PanelText.menuBarTooltip
+        menuBarToggle.onSelect = { [weak self] index in
+            guard let self, index >= 0, index < self.menuBarOptions.count else { return }
+            self.delegate?.panelView(self, didSelectMenuBarDisplay: self.menuBarOptions[index])
+        }
+
+        colorSchemeButton.target = self
+        colorSchemeButton.action = #selector(colorSchemeClicked)
+
+        quitButton.target = self
+        quitButton.action = #selector(quitClicked)
+
+        menuBarToggle.nextKeyView = colorSchemeButton
+        colorSchemeButton.nextKeyView = quitButton
+        quitButton.nextKeyView = menuBarToggle
+
         let footer = NSView()
         footer.translatesAutoresizingMaskIntoConstraints = false
-        footer.addSubview(quit)
+        footer.addSubview(menuBarToggle)
+        footer.addSubview(colorSchemeButton)
+        footer.addSubview(quitButton)
         NSLayoutConstraint.activate([
+            menuBarToggle.leadingAnchor.constraint(
+                equalTo: footer.leadingAnchor,
+                constant: -InkToggleGroup.overhang
+            ),
+            menuBarToggle.centerYAnchor.constraint(equalTo: quitButton.centerYAnchor),
+
+            colorSchemeButton.leadingAnchor.constraint(
+                equalTo: menuBarToggle.trailingAnchor,
+                constant: 8 - InkToggleGroup.overhang - InkColorSchemeButton.overhang
+            ),
+            colorSchemeButton.centerYAnchor.constraint(equalTo: quitButton.centerYAnchor),
+            colorSchemeButton.trailingAnchor.constraint(
+                lessThanOrEqualTo: quitButton.leadingAnchor,
+                constant: -10 + InkColorSchemeButton.overhang + InkButton.overhang
+            ),
+
             // The button's box sits `overhang` inside its bounds; align the box, not the view.
-            quit.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: InkButton.overhang),
-            quit.topAnchor.constraint(equalTo: footer.topAnchor, constant: -InkButton.overhang),
-            quit.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: InkButton.overhang),
+            quitButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: InkButton.overhang),
+            quitButton.topAnchor.constraint(equalTo: footer.topAnchor, constant: -InkButton.overhang),
+            quitButton.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: InkButton.overhang),
         ])
         addFullWidth(footer, to: stack)
     }
@@ -208,11 +299,25 @@ final class TickerPanelView: NSView {
 
     func update(with snapshot: PanelSnapshot) {
         for coin in snapshot.coins {
-            coinViews[coin.symbol]?.update(with: coin, chartScale: snapshot.chartScale)
+            coinViews[coin.symbol]?.update(with: coin, colorScheme: snapshot.colorScheme)
         }
+        if let index = menuBarOptions.firstIndex(of: snapshot.menuBarDisplay) {
+            menuBarToggle.selectedIndex = index
+        }
+        colorSchemeButton.scheme = snapshot.colorScheme
+    }
+
+    func resetInteractionState() {
+        menuBarToggle.resetInteractionState()
+        colorSchemeButton.resetInteractionState()
+        quitButton.resetInteractionState()
     }
 
     // MARK: Actions
+
+    @objc private func colorSchemeClicked() {
+        delegate?.panelViewDidToggleColorScheme(self)
+    }
 
     @objc private func quitClicked() {
         delegate?.panelViewDidRequestQuit(self)
@@ -267,6 +372,7 @@ final class TickerPanelController {
 
     private let panel: TickerPanel
     private var monitors: [Any] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
     /// The status item the panel hangs from. Clicks inside it are left alone so the
     /// button's own action decides — dismissing here would close the panel and let the
     /// same click reopen it.
@@ -301,6 +407,7 @@ final class TickerPanelController {
     func hide() {
         guard panel.isVisible else { return }
         removeMonitors()
+        contentView.resetInteractionState()
         panel.orderOut(nil)
         anchorButton?.state = .off
         onClose?()
@@ -351,6 +458,11 @@ final class TickerPanelController {
                     self.hide()
                     return nil
                 }
+                if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                   event.charactersIgnoringModifiers?.lowercased() == "q" {
+                    self.contentView.delegate?.panelViewDidRequestQuit(self.contentView)
+                    return nil
+                }
                 return event
             }
             if event.window !== self.panel && event.window !== self.anchorButton?.window {
@@ -360,6 +472,22 @@ final class TickerPanelController {
         }) {
             monitors.append(local)
         }
+
+        let ws = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(
+            ws.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.hide() }
+            }
+        )
+        workspaceObservers.append(
+            ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] notification in
+                let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                Task { @MainActor in
+                    guard let self, app != NSRunningApplication.current else { return }
+                    self.hide()
+                }
+            }
+        )
     }
 
     /// Whether the pointer is over the status item. A global event carries no window to
@@ -372,5 +500,8 @@ final class TickerPanelController {
     private func removeMonitors() {
         monitors.forEach(NSEvent.removeMonitor)
         monitors.removeAll()
+        let ws = NSWorkspace.shared.notificationCenter
+        workspaceObservers.forEach(ws.removeObserver)
+        workspaceObservers.removeAll()
     }
 }

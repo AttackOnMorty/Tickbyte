@@ -25,4 +25,45 @@ enum SymbolCatalog {
         let base = symbol.hasSuffix("usdt") ? String(symbol.dropLast(4)) : symbol
         return base.uppercased()
     }
+
+    /// "btcusdt" -> "USDT". Returns the quote currency code when recognized.
+    static func quoteCode(for symbol: String) -> String? {
+        symbol.hasSuffix("usdt") ? "USDT" : nil
+    }
+}
+
+/// Which coins appear in the menu bar ("Glance"). Both coins always remain visible and
+/// live inside the dropdown panel; this only controls what occupies menu-bar width.
+enum MenuBarDisplay: String, CaseIterable, Equatable {
+    case all
+    case btc
+    case eth
+
+    var title: String {
+        switch self {
+        case .all: return "ALL"
+        case .btc: return "BTC"
+        case .eth: return "ETH"
+        }
+    }
+
+    var symbols: [String] {
+        switch self {
+        case .all: return SymbolCatalog.supported
+        case .btc: return ["btcusdt"]
+        case .eth: return ["ethusdt"]
+        }
+    }
+
+    /// Resolves a persisted symbol list (sanitized through `SymbolCatalog.validSymbols`)
+    /// into a display mode. Invalid, tampered, or empty values safely fall back to `.all`.
+    static func from(rawSymbols: [String]?) -> MenuBarDisplay {
+        guard let rawSymbols else { return .all }
+        let valid = SymbolCatalog.validSymbols(from: rawSymbols)
+        switch valid {
+        case ["btcusdt"]: return .btc
+        case ["ethusdt"]: return .eth
+        default: return .all
+        }
+    }
 }

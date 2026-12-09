@@ -20,11 +20,14 @@ enum PanelText {
     }
 
     /// Not-yet-connected counts as connecting, not lost: a socket that has never failed
-    /// is still on its way — the same rule the menu bar uses for dimming.
-    static func status(state: ConnectionState?) -> Status {
+    /// is still on its way — the same rule the menu bar uses for dimming. A background
+    /// retry after a prior failure stays `.lost` until liveness is actually proven, so
+    /// the panel does not flash back and forth during an outage.
+    static func status(state: ConnectionState?, hasFailedBefore: Bool = false) -> Status {
         switch state {
         case .connected: return .live
-        case .connecting, .none: return .connecting
+        case .connecting: return hasFailedBefore ? .lost : .connecting
+        case .none: return .connecting
         case .disconnected, .error: return .lost
         }
     }
@@ -44,6 +47,24 @@ enum PanelText {
 
     /// Stamped across a lost coin's chart.
     static let lostStamp = "NO FEED"
+    /// Tooltip for the menu-bar coin selector.
+    static let menuBarTooltip = "Show in menu bar"
+    /// Tooltip explaining the sparkline's baseline.
+    static let chartTooltip = "UTC day · since 00:00 open"
+
+    /// Accessible description for one coin block, including its quote currency when live.
+    static func accessibilityLabel(code: String, quote: String?, price: String, changeText: String, tag: String?) -> String {
+        let spokenPrice: String
+        if price == PriceFormatter.placeholder {
+            spokenPrice = "price unavailable"
+        } else if let quote {
+            spokenPrice = "\(price) \(quote)"
+        } else {
+            spokenPrice = price
+        }
+        let spokenChange = changeText == PriceFormatter.placeholder ? nil : changeText
+        return [code, spokenPrice, spokenChange, tag].compactMap { $0 }.joined(separator: ", ")
+    }
 
     private static let clockFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -67,7 +88,36 @@ enum PanelText {
         case red, green, pencil
     }
 
-    struct Change {
+    /// User preference for advance/decline colours. Defaults to green-up / red-down
+    /// (global convention), with a one-click toggle to red-up / green-down.
+    enum ChangeColorScheme: String, Equatable {
+        case greenUp
+        case redUp
+
+        static func from(rawValue: String?) -> ChangeColorScheme {
+            rawValue.flatMap(ChangeColorScheme.init(rawValue:)) ?? .greenUp
+        }
+
+        var toggled: ChangeColorScheme {
+            self == .greenUp ? .redUp : .greenUp
+        }
+
+        var tooltip: String {
+            switch self {
+            case .greenUp: return "Green up, red down — click to swap"
+            case .redUp: return "Red up, green down — click to swap"
+            }
+        }
+
+        var accessibilityDescription: String {
+            switch self {
+            case .greenUp: return "Green up, red down"
+            case .redUp: return "Red up, green down"
+            }
+        }
+    }
+
+    struct Change: Equatable {
         let text: String
         let direction: Direction
     }
@@ -75,19 +125,24 @@ enum PanelText {
     /// The sign and the colour carry the direction — no arrow, which would be a third
     /// encoding of the same fact. Zero is flat, not up: a print of `+0.00%` is not a move.
     static func change(fromRaw raw: String) -> Change {
-        guard let value = PriceFormatter.percentValue(raw) else {
+        change(from: PriceFormatter.percentValue(raw))
+    }
+
+    /// Builds a `Change` directly from an already-parsed finite percentage value.
+    static func change(from value: Double?) -> Change {
+        guard let value, value.isFinite else {
             return Change(text: PriceFormatter.placeholder, direction: .flat)
         }
         let direction: Direction = value > 0 ? .up : value < 0 ? .down : .flat
-        return Change(text: PriceFormatter.percent(raw), direction: direction)
+        return Change(text: PriceFormatter.percent(from: value), direction: direction)
     }
 
-    /// Tape: red marks an advance, green a decline. Zero stays pencil — it is not a
-    /// move (ADR 0003).
-    static func changeColorRole(_ direction: Direction) -> ColorRole {
+    /// Maps price-change direction to a colour role under the active `scheme`.
+    /// Zero always stays pencil — it is not a move.
+    static func changeColorRole(_ direction: Direction, scheme: ChangeColorScheme = .greenUp) -> ColorRole {
         switch direction {
-        case .up: return .red
-        case .down: return .green
+        case .up: return scheme == .greenUp ? .green : .red
+        case .down: return scheme == .greenUp ? .red : .green
         case .flat: return .pencil
         }
     }
@@ -111,6 +166,50 @@ enum PanelText {
             case 1: return .dot
             default: return .line(points)
             }
+        }
+    }
+
+    /// Pure diff/direction helper for the 0.18s per-digit rolling transition on panel
+    /// prices and percentage changes.
+    enum NumberRoll {
+        enum Direction: Equatable {
+            case up
+            case down
+        }
+
+        struct Transition: Equatable {
+            let changedIndices: [Int]
+            let direction: Direction
+        }
+
+        /// Returns which character indices should roll when moving from `oldText` to
+        /// `newText`, or `nil` when the change should swap instantaneously (initial load,
+        /// placeholder, length change, or identical text).
+        static func transition(
+            from oldText: String,
+            oldValue: Double?,
+            to newText: String,
+            newValue: Double?
+        ) -> Transition? {
+            guard !oldText.isEmpty,
+                  oldText != newText,
+                  oldText != PriceFormatter.placeholder,
+                  newText != PriceFormatter.placeholder,
+                  oldText.count == newText.count else {
+                return nil
+            }
+            let oldChars = Array(oldText)
+            let newChars = Array(newText)
+            let changed = oldChars.indices.filter { oldChars[$0] != newChars[$0] }
+            guard !changed.isEmpty else { return nil }
+
+            let direction: Direction
+            if let oldValue, let newValue, oldValue.isFinite, newValue.isFinite, newValue != oldValue {
+                direction = newValue > oldValue ? .up : .down
+            } else {
+                direction = .up
+            }
+            return Transition(changedIndices: changed, direction: direction)
         }
     }
 }

@@ -18,7 +18,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var panelController = TickerPanelController(symbols: webSocketManager.availableSymbols)
     private var statusBarTimer: Timer?
     private var lastStatusTitle: StatusBarText.Title?
+    private lazy var statusBarBaseAttributes: [NSAttributedString.Key: Any] = [
+        .font: LooseleafTheme.mono(size: LooseleafTheme.TypeSize.menuBar),
+        .foregroundColor: LooseleafTheme.MenuBar.ink,
+    ]
     private var lastPanelFetch: Date?
+    private var menuBarDisplay: MenuBarDisplay = .from(
+        rawSymbols: UserDefaults.standard.stringArray(forKey: AppConfiguration.UserDefaultsKeys.selectedCryptos)
+    )
+    private var changeColorScheme: PanelText.ChangeColorScheme = .from(
+        rawValue: UserDefaults.standard.string(forKey: AppConfiguration.UserDefaultsKeys.changeColorScheme)
+    )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         logger.info("Application launching...")
@@ -65,6 +75,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         button.attributedTitle = attributedStatusTitle(StatusBarText.make(items: []))
+        button.toolTip = "Tickbyte"
+        button.setAccessibilityLabel("Tickbyte")
         // A two-state status button retains AppKit's native illuminated pill while the
         // custom panel is open. A momentary button clears its highlight on mouse-up.
         button.setButtonType(.pushOnPushOff)
@@ -74,7 +86,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Act on press, the way a menu does. On mouse *up* the app's first click while it
         // is inactive is swallowed by activation, so the panel would need two clicks to
         // open — which is what `NSStatusItem.menu` used to hide from us.
-        button.sendAction(on: [.leftMouseDown])
+        button.sendAction(on: [.leftMouseDown, .rightMouseDown])
 
         logger.info("Status bar item created")
     }
@@ -107,15 +119,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Status bar
 
     private func startPriceUpdates() {
-        statusBarTimer = Timer.scheduledTimer(withTimeInterval: AppConfiguration.UI.statusBarUpdateInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.updateStatusBarTitle()
+        let timer = Timer.scheduledTimer(withTimeInterval: AppConfiguration.UI.statusBarUpdateInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.updateStatusBarTitle()
                 // The open panel ticks with the bar, not per message.
-                if self?.webSocketManager.isPanelVisible == true {
-                    self?.refreshPanel()
+                if self.webSocketManager.isPanelVisible {
+                    self.refreshPanel()
                 }
             }
         }
+        // Allow macOS timer coalescing so the 1 Hz menu bar tick shares CPU wakeups.
+        timer.tolerance = 0.2
+        statusBarTimer = timer
     }
 
     private func updateStatusBarTitle() {
@@ -127,22 +143,36 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard title != lastStatusTitle else { return }
         lastStatusTitle = title
         button.attributedTitle = attributedStatusTitle(title)
+        let statusSuffix = title.staleRanges.isEmpty ? "" : " (offline)"
+        button.toolTip = "Tickbyte — \(title.text)\(statusSuffix)"
+        button.setAccessibilityLabel("Tickbyte, \(title.text)\(statusSuffix)")
     }
 
-    /// The glance shows every selected coin, in catalog order.
+    /// The glance shows whichever coin(s) the user pinned to the menu bar, in catalog order.
     private func createStatusBarTitle() -> StatusBarText.Title {
-        let items = webSocketManager.selectedSymbols.compactMap { symbol -> StatusBarText.Item? in
-            guard let price = webSocketManager.prices[symbol] else { return nil }
+        let items = menuBarDisplay.symbols.compactMap { symbol -> StatusBarText.Item? in
             let isStale: Bool
             switch webSocketManager.connectionStates[symbol] {
             case .disconnected, .error: isStale = true
-            case .connecting, .connected, .none: isStale = false
+            case .connecting: isStale = webSocketManager.failedSinceLastConnect.contains(symbol)
+            case .connected, .none: isStale = false
             }
-            return StatusBarText.Item(
-                code: SymbolCatalog.displayCode(for: symbol),
-                price: price,
-                isStale: isStale
-            )
+            if let price = webSocketManager.prices[symbol] {
+                return StatusBarText.Item(
+                    code: SymbolCatalog.displayCode(for: symbol),
+                    price: price,
+                    isStale: isStale
+                )
+            }
+            // Offline cold start: show dimmed placeholders rather than staying on "Loading…" forever.
+            if isStale {
+                return StatusBarText.Item(
+                    code: SymbolCatalog.displayCode(for: symbol),
+                    price: PriceFormatter.placeholder,
+                    isStale: true
+                )
+            }
+            return nil
         }
         return StatusBarText.make(items: items)
     }
@@ -150,13 +180,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// One size and one opaque ink for code and price (`LooseleafTheme.MenuBar` explains
     /// why the bar gets no secondary grey); a failed item dims as a whole.
     private func attributedStatusTitle(_ title: StatusBarText.Title) -> NSAttributedString {
-        let result = NSMutableAttributedString(
-            string: title.text,
-            attributes: [
-                .font: LooseleafTheme.mono(size: LooseleafTheme.TypeSize.menuBar),
-                .foregroundColor: LooseleafTheme.MenuBar.ink,
-            ]
-        )
+        guard !title.staleRanges.isEmpty else {
+            return NSAttributedString(string: title.text, attributes: statusBarBaseAttributes)
+        }
+        let result = NSMutableAttributedString(string: title.text, attributes: statusBarBaseAttributes)
         for range in title.staleRanges {
             result.addAttribute(
                 .foregroundColor,
@@ -171,6 +198,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func panelWillOpen() {
         webSocketManager.isPanelVisible = true
+        webSocketManager.retryFailedWebSockets()
         refreshPanel()
 
         let now = Date()
@@ -187,33 +215,66 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makeSnapshot() -> PanelSnapshot {
-        let coins = webSocketManager.availableSymbols.map(coin(for:))
-        let series = coins.compactMap { coin -> [Double]? in
-            if case .points(let closes) = coin.dayChart { return closes }
-            return nil
-        }
-        return PanelSnapshot(coins: coins, chartScale: Sparkline.scale(for: series))
-    }
+        let symbols = webSocketManager.availableSymbols
+        var chartsBySymbol: [String: PanelSnapshot.DayChart] = Dictionary(minimumCapacity: symbols.count)
+        var allSeries: [[Double]] = []
+        allSeries.reserveCapacity(symbols.count)
 
-    private func coin(for symbol: String) -> PanelSnapshot.Coin {
-        let dayChart: PanelSnapshot.DayChart
-        if let points = webSocketManager.dayChartPoints[symbol] {
-            dayChart = .points(points.map(\.close))
-        } else if webSocketManager.unavailableDayCharts.contains(symbol) {
-            dayChart = .unavailable
-        } else {
-            dayChart = .loading
+        for symbol in symbols {
+            if let closes = webSocketManager.dayChartCloses[symbol] {
+                let series = DayChartData.series(
+                    closes: closes,
+                    openValue: webSocketManager.openPriceValues[symbol],
+                    livePrice: webSocketManager.rawPrices[symbol]
+                )
+                chartsBySymbol[symbol] = .points(series)
+                allSeries.append(series)
+            } else if webSocketManager.unavailableDayCharts.contains(symbol) {
+                chartsBySymbol[symbol] = .unavailable
+            } else {
+                chartsBySymbol[symbol] = .loading
+            }
         }
+        let sharedSpan = Sparkline.sharedSpan(for: allSeries)
 
-        let status = PanelText.status(state: webSocketManager.connectionStates[symbol])
-        return PanelSnapshot.Coin(
-            symbol: symbol,
-            code: SymbolCatalog.displayCode(for: symbol),
-            price: webSocketManager.prices[symbol] ?? PriceFormatter.placeholder,
-            change: PanelText.change(fromRaw: webSocketManager.priceChanges[symbol] ?? ""),
-            dayChart: dayChart,
-            status: status,
-            tag: PanelText.tag(for: status, lastTrade: webSocketManager.priceTimes[symbol])
+        let coins = symbols.map { symbol -> PanelSnapshot.Coin in
+            let dayChart = chartsBySymbol[symbol] ?? .loading
+            let coinScale: Sparkline.Scale?
+            if case .points(let closes) = dayChart, let sharedSpan {
+                coinScale = Sparkline.scale(for: closes, sharedSpan: sharedSpan)
+            } else {
+                coinScale = nil
+            }
+            let status = PanelText.status(
+                state: webSocketManager.connectionStates[symbol],
+                hasFailedBefore: webSocketManager.failedSinceLastConnect.contains(symbol)
+            )
+            let changeValue: Double?
+            if let cached = webSocketManager.priceChangeValues[symbol] {
+                changeValue = cached
+            } else if let raw = webSocketManager.priceChanges[symbol] {
+                changeValue = PriceFormatter.percentValue(raw)
+            } else {
+                changeValue = nil
+            }
+            return PanelSnapshot.Coin(
+                symbol: symbol,
+                code: SymbolCatalog.displayCode(for: symbol),
+                quote: SymbolCatalog.quoteCode(for: symbol),
+                price: webSocketManager.prices[symbol] ?? PriceFormatter.placeholder,
+                priceValue: webSocketManager.rawPrices[symbol],
+                change: PanelText.change(from: changeValue),
+                changeValue: changeValue,
+                dayChart: dayChart,
+                chartScale: coinScale,
+                status: status,
+                tag: PanelText.tag(for: status, lastTrade: webSocketManager.priceTimes[symbol])
+            )
+        }
+        return PanelSnapshot(
+            coins: coins,
+            menuBarDisplay: menuBarDisplay,
+            colorScheme: changeColorScheme
         )
     }
 
@@ -233,6 +294,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 extension AppDelegate: TickerPanelViewDelegate {
+    func panelView(_ view: TickerPanelView, didSelectMenuBarDisplay display: MenuBarDisplay) {
+        guard display != menuBarDisplay else { return }
+        menuBarDisplay = display
+        UserDefaults.standard.set(display.symbols, forKey: AppConfiguration.UserDefaultsKeys.selectedCryptos)
+        updateStatusBarTitle()
+        refreshPanel()
+    }
+
+    func panelViewDidToggleColorScheme(_ view: TickerPanelView) {
+        changeColorScheme = changeColorScheme.toggled
+        UserDefaults.standard.set(changeColorScheme.rawValue, forKey: AppConfiguration.UserDefaultsKeys.changeColorScheme)
+        refreshPanel()
+    }
+
     func panelViewDidRequestQuit(_ view: TickerPanelView) {
         logger.info("Quit requested")
         statusBarTimer?.invalidate()

@@ -17,5 +17,12 @@ final class TickerMessageTests: XCTestCase {
     func testReturnsNilForMalformedJSON() {
         XCTAssertNil(TickerMessage.price(fromJSON: "not json"))
         XCTAssertNil(TickerMessage.price(fromJSON: ""))
+        XCTAssertNil(TickerMessage.price(fromJSON: #"{"c": 12345}"#))
+        XCTAssertNil(TickerMessage.price(fromJSON: #"{"nested":{"c":"999"}}"#))
+    }
+
+    func testHandlesWhitespaceAndEscapedStrings() {
+        XCTAssertEqual(TickerMessage.price(fromJSON: #" { "s" : "BTCUSDT" , "c" : "68420.12" } "#), "68420.12")
+        XCTAssertEqual(TickerMessage.price(fromJSON: #"{"c":"\u00368420"}"#), "68420")
     }
 }

@@ -90,33 +90,50 @@ enum Ink {
 
     /// Total length along a polyline.
     static func length(of points: [CGPoint]) -> CGFloat {
-        zip(points, points.dropFirst()).reduce(0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
+        let count = points.count
+        guard count > 1 else { return 0 }
+        var total: CGFloat = 0
+        for i in 1..<count {
+            let dx = points[i].x - points[i - 1].x
+            let dy = points[i].y - points[i - 1].y
+            total += (dx * dx + dy * dy).squareRoot()
+        }
+        return total
     }
 
     /// The polyline resampled every `step` points of arc length, ends included, so a
     /// wobble applied afterwards has an even density of points to move.
     static func resample(_ points: [CGPoint], step: CGFloat) -> [CGPoint] {
-        guard points.count > 1 else { return points }
+        let pointCount = points.count
+        guard pointCount > 1 else { return points }
         let total = length(of: points)
         guard total > 0 else { return [points[0]] }
         let count = max(2, Int((total / step).rounded()) + 1)
         var result: [CGPoint] = []
         result.reserveCapacity(count)
+
+        let invCount = total / CGFloat(count - 1)
         var segment = 0
         var segmentStart: CGFloat = 0
+        var a = points[0]
+        var b = points[1]
+        var segDx = b.x - a.x
+        var segDy = b.y - a.y
+        var segmentLength = (segDx * segDx + segDy * segDy).squareRoot()
+
         for k in 0..<count {
-            let s = CGFloat(k) / CGFloat(count - 1) * total
-            while segment < points.count - 2 {
-                let a = points[segment], b = points[segment + 1]
-                let segmentLength = hypot(b.x - a.x, b.y - a.y)
-                if segmentStart + segmentLength >= s { break }
+            let s = CGFloat(k) * invCount
+            while segment < pointCount - 2 && segmentStart + segmentLength < s {
                 segmentStart += segmentLength
                 segment += 1
+                a = b
+                b = points[segment + 1]
+                segDx = b.x - a.x
+                segDy = b.y - a.y
+                segmentLength = (segDx * segDx + segDy * segDy).squareRoot()
             }
-            let a = points[segment], b = points[segment + 1]
-            let segmentLength = hypot(b.x - a.x, b.y - a.y)
             let t = segmentLength > 0 ? min(1, (s - segmentStart) / segmentLength) : 0
-            result.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+            result.append(CGPoint(x: a.x + segDx * t, y: a.y + segDy * t))
         }
         return result
     }
@@ -132,42 +149,64 @@ enum Ink {
         random: SeededRandom
     ) -> [CGPoint] {
         let dense = resample(points, step: step)
-        guard dense.count > 2, strength > 0 else { return dense }
+        let n = dense.count
+        guard n > 2, strength > 0 else { return dense }
         var noiseRandom = random.fork("noise")
         let total = length(of: dense)
         let low = Noise1D(length: total, period: hand.wavelength, random: &noiseRandom)
         let mid = Noise1D(length: total, period: hand.wavelength * 0.3, random: &noiseRandom)
         let amplitude = hand.amplitude * strength * min(max(total / 120, 0.2), 1.4)
 
+        var result: [CGPoint] = []
+        result.reserveCapacity(n)
         var s: CGFloat = 0
-        return dense.indices.map { i in
-            if i > 0 { s += hypot(dense[i].x - dense[i - 1].x, dense[i].y - dense[i - 1].y) }
-            let before = dense[max(0, i - 1)], after = dense[min(dense.count - 1, i + 1)]
-            let tx = after.x - before.x, ty = after.y - before.y
-            let norm = hypot(tx, ty)
-            guard norm > 0 else { return dense[i] }
-            let offset = amplitude * (low.value(at: s) + 0.3 * mid.value(at: s))
-            return CGPoint(x: dense[i].x + ty / norm * offset, y: dense[i].y - tx / norm * offset)
+        for i in 0..<n {
+            let pt = dense[i]
+            if i > 0 {
+                let dx = pt.x - dense[i - 1].x
+                let dy = pt.y - dense[i - 1].y
+                s += (dx * dx + dy * dy).squareRoot()
+            }
+            let before = dense[i > 0 ? i - 1 : 0]
+            let after = dense[i + 1 < n ? i + 1 : n - 1]
+            let tx = after.x - before.x
+            let ty = after.y - before.y
+            let norm = (tx * tx + ty * ty).squareRoot()
+            guard norm > 0 else {
+                result.append(pt)
+                continue
+            }
+            let scale = amplitude * (low.value(at: s) + 0.3 * mid.value(at: s)) / norm
+            result.append(CGPoint(x: pt.x + ty * scale, y: pt.y - tx * scale))
         }
+        return result
     }
 
     /// Cuts a polyline into dashes of `on` points separated by `off`, each its own short
     /// stroke — a pencil lifts between dashes rather than drawing one dashed line.
     static func dashes(along points: [CGPoint], on: CGFloat, off: CGFloat, lead: CGFloat = 0) -> [[CGPoint]] {
         let dense = resample(points, step: 1)
-        guard dense.count > 1 else { return [] }
+        let n = dense.count
+        guard n > 1 else { return [] }
+        let period = on + off
         var dashes: [[CGPoint]] = []
         var current: [CGPoint] = []
+        current.reserveCapacity(Int(on) + 2)
         var s: CGFloat = 0
-        for i in dense.indices {
-            if i > 0 { s += hypot(dense[i].x - dense[i - 1].x, dense[i].y - dense[i - 1].y) }
+        for i in 0..<n {
+            let pt = dense[i]
+            if i > 0 {
+                let dx = pt.x - dense[i - 1].x
+                let dy = pt.y - dense[i - 1].y
+                s += (dx * dx + dy * dy).squareRoot()
+            }
             let phase = s - lead
-            let drawing = phase >= 0 && phase.truncatingRemainder(dividingBy: on + off) < on
+            let drawing = phase >= 0 && phase.truncatingRemainder(dividingBy: period) < on
             if drawing {
-                current.append(dense[i])
+                current.append(pt)
             } else if !current.isEmpty {
                 if current.count > 1 { dashes.append(current) }
-                current = []
+                current.removeAll(keepingCapacity: true)
             }
         }
         if current.count > 1 { dashes.append(current) }
@@ -198,9 +237,9 @@ enum Ink {
         // The top edge runs from the last point (top-left arc end) to the first (top-right
         // arc start); begin somewhere along it.
         let start = ring[ring.count - 1], end = ring[0]
-        let t = r.range(0.35, 0.65)
+        let t = r.range(0.12, 0.22)
         let entry = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y)
-        let overlap = CGPoint(x: entry.x + r.range(1.6, 2.6), y: entry.y + r.range(-0.4, 0.4))
+        let overlap = CGPoint(x: entry.x + r.range(0.9, 1.4), y: entry.y + r.range(-0.3, 0.3))
         return [entry] + ring + [entry, overlap]
     }
 }
@@ -277,11 +316,33 @@ enum Sparkline {
     /// draw as a near-flat line — the honest shape of a quiet day.
     static let minimumSpan: Double = 2
 
+    /// Single-pass min/max percentage move from `closes[0]` without allocating an array.
+    private static func moveBounds(of closes: [Double]) -> (low: Double, high: Double)? {
+        guard closes.count > 1, let open = closes.first, open.isFinite, open > 0 else { return nil }
+        var minClose = open
+        var maxClose = open
+        for i in 1..<closes.count {
+            let v = closes[i]
+            if v < minClose { minClose = v }
+            if v > maxClose { maxClose = v }
+        }
+        let invOpen = 100.0 / open
+        return ((minClose - open) * invOpen, (maxClose - open) * invOpen)
+    }
+
     /// One scale covering every series, widened around its midpoint to `minimumSpan`.
     /// Nil when no series has a line to draw.
     static func scale(for series: [[Double]], minimumSpan: Double = minimumSpan) -> Scale? {
-        let moves = series.filter { $0.count > 1 }.flatMap(percentMoves)
-        guard var low = moves.min(), var high = moves.max() else { return nil }
+        var low = Double.infinity
+        var high = -Double.infinity
+        var found = false
+        for closes in series {
+            guard let bounds = moveBounds(of: closes) else { continue }
+            if bounds.low < low { low = bounds.low }
+            if bounds.high > high { high = bounds.high }
+            found = true
+        }
+        guard found else { return nil }
         if high - low < minimumSpan {
             let mid = (low + high) / 2
             low = mid - minimumSpan / 2
@@ -290,24 +351,63 @@ enum Sparkline {
         return Scale(low: low, high: high)
     }
 
+    /// A shared vertical span (in percentage points) across every series, never narrower
+    /// than `minimumSpan`. Sharing the *span* rather than absolute bounds keeps 1% equal
+    /// in height across coins without crushing a down-day coin to the bottom of its box.
+    static func sharedSpan(for series: [[Double]], minimumSpan: Double = minimumSpan) -> Double? {
+        var widest = -Double.infinity
+        var found = false
+        for closes in series {
+            guard let bounds = moveBounds(of: closes) else { continue }
+            let span = bounds.high - bounds.low
+            if span > widest { widest = span }
+            found = true
+        }
+        guard found else { return nil }
+        return max(widest, minimumSpan)
+    }
+
+    /// Centers `sharedSpan` around this series' own vertical midpoint so the sparkline
+    /// sits comfortably inside its plot while preserving honest cross-coin amplitude.
+    static func scale(for closes: [Double], sharedSpan: Double) -> Scale? {
+        guard sharedSpan > 0, let bounds = moveBounds(of: closes) else { return nil }
+        let mid = (bounds.low + bounds.high) / 2
+        return Scale(low: mid - sharedSpan / 2, high: mid + sharedSpan / 2)
+    }
+
     /// Each close as a percentage move from the first. Empty when the open is not a
     /// usable price, rather than dividing by it.
     static func percentMoves(_ closes: [Double]) -> [Double] {
         guard let open = closes.first, open.isFinite, open > 0 else { return [] }
-        return closes.map { ($0 - open) / open * 100 }
+        let invOpen = 100.0 / open
+        return closes.map { ($0 - open) * invOpen }
     }
 
     /// The day's closes laid into `rect` on `scale`, oldest on the left, higher at the
     /// top (the caller draws into a flipped view).
     static func points(values: [Double], scale: Scale, in rect: CGRect) -> [CGPoint] {
-        let moves = percentMoves(values)
+        let count = values.count
         let span = scale.high - scale.low
-        guard moves.count > 1, span > 0 else { return [] }
-        return moves.enumerated().map { index, move in
-            let x = rect.minX + CGFloat(index) / CGFloat(moves.count - 1) * rect.width
-            let normalized = min(max((move - scale.low) / span, 0), 1)
-            return CGPoint(x: x, y: rect.maxY - CGFloat(normalized) * rect.height)
+        guard count > 1, span > 0, let open = values.first, open.isFinite, open > 0 else { return [] }
+        let invOpen = 100.0 / open
+        let invSpan = 1.0 / span
+        let xStep = rect.width / CGFloat(count - 1)
+        let minX = rect.minX
+        let maxY = rect.maxY
+        let height = rect.height
+        let scaleLow = scale.low
+
+        var result: [CGPoint] = []
+        result.reserveCapacity(count)
+        for index in 0..<count {
+            let move = (values[index] - open) * invOpen
+            let normalized = min(max((move - scaleLow) * invSpan, 0), 1)
+            result.append(CGPoint(
+                x: minX + CGFloat(index) * xStep,
+                y: maxY - CGFloat(normalized) * height
+            ))
         }
+        return result
     }
 
     /// A monotone cubic through the samples, `subdivisions` points per span (Fritsch–
@@ -316,41 +416,55 @@ enum Sparkline {
     static func smooth(_ points: [CGPoint], subdivisions: Int = 3) -> [CGPoint] {
         let n = points.count
         guard n > 2 else { return points }
-        let xs = points.map(\.x), ys = points.map(\.y)
-        let slopes: [CGFloat] = (0..<(n - 1)).map { i in
-            let dx = xs[i + 1] - xs[i]
-            return dx == 0 ? 0 : (ys[i + 1] - ys[i]) / dx
+
+        var slopes = [CGFloat](repeating: 0, count: n - 1)
+        for i in 0..<(n - 1) {
+            let dx = points[i + 1].x - points[i].x
+            slopes[i] = dx == 0 ? 0 : (points[i + 1].y - points[i].y) / dx
         }
+
         var tangents = [CGFloat](repeating: 0, count: n)
         tangents[0] = slopes[0]
         tangents[n - 1] = slopes[n - 2]
         for i in 1..<(n - 1) {
-            tangents[i] = slopes[i - 1] * slopes[i] <= 0 ? 0 : (slopes[i - 1] + slopes[i]) / 2
+            let s0 = slopes[i - 1], s1 = slopes[i]
+            tangents[i] = s0 * s1 <= 0 ? 0 : (s0 + s1) * 0.5
         }
         for i in 0..<(n - 1) {
-            guard slopes[i] != 0 else {
+            let slope = slopes[i]
+            guard slope != 0 else {
                 tangents[i] = 0
                 tangents[i + 1] = 0
                 continue
             }
-            let a = tangents[i] / slopes[i], b = tangents[i + 1] / slopes[i]
+            let a = tangents[i] / slope
+            let b = tangents[i + 1] / slope
             let s = a * a + b * b
             if s > 9 {
                 let t = 3 / s.squareRoot()
-                tangents[i] = t * a * slopes[i]
-                tangents[i + 1] = t * b * slopes[i]
+                tangents[i] = t * a * slope
+                tangents[i + 1] = t * b * slope
             }
         }
 
         var result: [CGPoint] = []
         result.reserveCapacity((n - 1) * subdivisions + 1)
+        let invSub = 1.0 / CGFloat(subdivisions)
         for i in 0..<(n - 1) {
-            let h = xs[i + 1] - xs[i]
+            let p0 = points[i]
+            let p1 = points[i + 1]
+            let h = p1.x - p0.x
+            let y0 = p0.y
+            let y1 = p1.y
+            let m0 = h * tangents[i]
+            let m1 = h * tangents[i + 1]
             for j in 0..<subdivisions {
-                let t = CGFloat(j) / CGFloat(subdivisions), t2 = t * t, t3 = t2 * t
-                let y = (2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * h * tangents[i]
-                    + (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * h * tangents[i + 1]
-                result.append(CGPoint(x: xs[i] + h * t, y: y))
+                let t = CGFloat(j) * invSub
+                let t2 = t * t
+                let t3 = t2 * t
+                let y = (2 * t3 - 3 * t2 + 1) * y0 + (t3 - 2 * t2 + t) * m0
+                    + (-2 * t3 + 3 * t2) * y1 + (t3 - t2) * m1
+                result.append(CGPoint(x: p0.x + h * t, y: y))
             }
         }
         result.append(points[n - 1])

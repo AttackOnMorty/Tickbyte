@@ -30,8 +30,12 @@ enum LooseleafTheme {
         /// Up is red, down is green — the tape convention. `red` is also the lost stamp.
         static let red = NSColor(rgb: 0xC2412D)
         static let green = NSColor(rgb: 0x3B7A4B)
-        /// `--ll-hi`: highlighter, the button's hover wash.
+        /// `--ll-hi`: highlighter, the button's hover wash and active toggle fill.
         static let highlighter = NSColor(rgb: 0xF8DC4C)
+        /// `--ll-marker`: warm orange wash on pressed buttons and toggles.
+        static let marker = NSColor(rgb: 0xDF6B3C)
+        /// `--ll-focus`: blue ink ring for keyboard focus.
+        static let focus = NSColor(rgb: 0x2C4F9E)
         /// `--ll-photo`: the bright paper of the tape's crinkles.
         static let photo = NSColor(rgb: 0xFFFDF6)
         /// `--ll-kraft`: the brown in masking tape.
@@ -43,6 +47,14 @@ enum LooseleafTheme {
         static func shade(alpha: CGFloat) -> NSColor {
             NSColor(srgbRed: 58 / 255, green: 44 / 255, blue: 30 / 255, alpha: alpha)
         }
+    }
+
+    // MARK: - Motion
+
+    /// Looseleaf's motion timing (`--ll-dur-pop` = 0.18s), matching Apple's 1 Hz numeric
+    /// ticker sweet spot so each tick leaves ~800ms of still reading time.
+    enum Motion {
+        static let numberRollDuration: TimeInterval = 0.18
     }
 
     /// The menu bar is a vibrant system surface over the user's wallpaper — not our
@@ -83,12 +95,46 @@ enum LooseleafTheme {
     /// Small capitals (state tags, chart notes) need wide tracking to read as labels.
     static let labelTracking: CGFloat = 0.1
 
+    private struct FontKey: Hashable {
+        let family: String
+        let size: CGFloat
+        let weightRaw: CGFloat
+    }
+
+    private static let fontCacheLock = NSLock()
+    private static var fontCache: [FontKey: NSFont] = [:]
+
     static func hand(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
-        resolve(Family.hand, size: size, weight: weight) ?? .systemFont(ofSize: size, weight: weight)
+        cachedFont(family: Family.hand, size: size, weight: weight) {
+            .systemFont(ofSize: size, weight: weight)
+        }
     }
 
     static func mono(size: CGFloat) -> NSFont {
-        resolve(Family.mono, size: size, weight: .regular) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+        cachedFont(family: Family.mono, size: size, weight: .regular) {
+            .monospacedSystemFont(ofSize: size, weight: .regular)
+        }
+    }
+
+    private static func cachedFont(
+        family: String,
+        size: CGFloat,
+        weight: NSFont.Weight,
+        fallback: () -> NSFont
+    ) -> NSFont {
+        let key = FontKey(family: family, size: size, weightRaw: weight.rawValue)
+        fontCacheLock.lock()
+        if let cached = fontCache[key] {
+            fontCacheLock.unlock()
+            return cached
+        }
+        fontCacheLock.unlock()
+
+        let resolved = resolve(family, size: size, weight: weight) ?? fallback()
+        fontCacheLock.lock()
+        fontCache[key] = resolved
+        fontCacheLock.unlock()
+        return resolved
     }
 
     private static func resolve(_ family: String, size: CGFloat, weight: NSFont.Weight) -> NSFont? {
@@ -137,6 +183,8 @@ enum LooseleafTheme {
             image.size = NSSize(width: points, height: points)
             return image
         }
+
+        static let patternColors: [NSColor] = tiles.map { NSColor(patternImage: $0) }
     }
 
     // MARK: - Metrics
@@ -149,15 +197,19 @@ enum LooseleafTheme {
         static let paddingSide: CGFloat = 24
         static let paddingBottom: CGFloat = 22
         static let coinGap: CGFloat = 32
-        static let figuresGap: CGFloat = 10
+        static let quoteGap: CGFloat = 6
+        static let figuresGap: CGFloat = 6
         static let chartGap: CGFloat = 14
-        static let footerGap: CGFloat = 28
+        static let separatorGapTop: CGFloat = 22
+        static let separatorGapBottom: CGFloat = 16
         static let headHeight: CGFloat = 22
         /// About 4.5:1 for the plotted line once the pen's margins are taken off, so a
         /// day of 5-minute closes keeps its smaller swings.
         static let chartHeight: CGFloat = 72
         static let buttonHeight: CGFloat = 28
-        static let buttonInset: CGFloat = 13
+        static let buttonInset: CGFloat = 11
+        static let toggleHeight: CGFloat = 28
+        static let toggleSegmentInset: CGFloat = 9
         static let tagHeight: CGFloat = 18
         static let tagInset: CGFloat = 8
         /// The sheet hangs from the menu bar's bottom edge and the tape sits centred on
@@ -168,8 +220,9 @@ enum LooseleafTheme {
         static let tapeSize = CGSize(width: 70, height: 12)
         static let tapeOverhang: CGFloat = tapeSize.height / 2
         /// Room around the sheet for its shadow and the tape's overhang (plus its 2° tilt).
-        /// The top is kept tight: the window covers this much of the menu bar.
-        static let shadowInsets = NSEdgeInsets(top: 8, left: 16, bottom: 28, right: 16)
+        /// The top is kept tight: the window covers this much of the menu bar. Sides and
+        /// bottom leave enough margin for the 16pt blur to feather cleanly over white.
+        static let shadowInsets = NSEdgeInsets(top: 8, left: 24, bottom: 34, right: 24)
         static let screenMargin: CGFloat = 8
     }
 }

@@ -17,8 +17,8 @@ struct AppConfiguration {
     }
 
     struct UI {
-        /// Bracketed system text, not a spinner or a skeleton.
-        static let loadingText = "[LOADING]"
+        /// Plain text shown before the first price arrives.
+        static let loadingText = "Loading…"
         static let statusBarUpdateInterval: TimeInterval = 1.0
         /// Skip the price refetch if the panel reopened within this window.
         static let panelFetchDebounce: TimeInterval = 10
@@ -33,6 +33,7 @@ struct AppConfiguration {
 
     struct UserDefaultsKeys {
         static let selectedCryptos = "selectedCryptos"
+        static let changeColorScheme = "changeColorScheme"
     }
 
     struct Logging {

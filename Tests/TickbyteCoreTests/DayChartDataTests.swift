@@ -16,6 +16,21 @@ final class DayChartDataTests: XCTestCase {
         let ticker = try JSONDecoder().decode(TradingDayTicker.self, from: data)
         XCTAssertEqual(ticker.lastPrice, "63999.41")
         XCTAssertEqual(ticker.priceChangePercent, "-0.219")
+        XCTAssertNil(ticker.openPrice)
+    }
+
+    func testDecodesOpenPriceWhenPresent() throws {
+        let data = Data(#"""
+        {
+          "symbol": "BTCUSDT",
+          "priceChangePercent": "2.303",
+          "openPrice": "46428.48",
+          "lastPrice": "47497.73"
+        }
+        """#.utf8)
+
+        let ticker = try JSONDecoder().decode(TradingDayTicker.self, from: data)
+        XCTAssertEqual(ticker.openPrice, "46428.48")
     }
 
     func testParsesOpenTimeAndCloseFromBinanceKlines() {
@@ -42,10 +57,37 @@ final class DayChartDataTests: XCTestCase {
     }
 
     func testUTCTradingDayAlwaysStartsAtMidnightUTC() {
-        let date = Date(timeIntervalSince1970: 1_721_916_123)
-        let start = DayChartData.utcDayStartMilliseconds(for: date)
-        let expected = ISO8601DateFormatter().date(from: "2024-07-25T00:00:00Z")!
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
 
-        XCTAssertEqual(start, Int64(expected.timeIntervalSince1970 * 1_000))
+        let timestamps: [TimeInterval] = [
+            0, 1, 86_399, 86_400, -1, -86_400, -86_401,
+            1_721_916_123, 1_709_164_800, 1_709_251_199, 1_796_626_407
+        ]
+        for ts in timestamps {
+            let date = Date(timeIntervalSince1970: ts)
+            let expected = Int64(calendar.startOfDay(for: date).timeIntervalSince1970 * 1_000)
+            XCTAssertEqual(DayChartData.utcDayStartMilliseconds(for: date), expected, "Mismatch for \(ts)")
+        }
+    }
+
+    func testParsesEmptyKlineArray() {
+        XCTAssertEqual(DayChartData.points(from: Data("[]".utf8)), [])
+    }
+
+    func testRejectsTruncatedOrTrailingGarbageKlines() {
+        XCTAssertNil(DayChartData.points(from: Data(#"[[1,"0","0","0"]]"#.utf8)))
+        XCTAssertNil(DayChartData.points(from: Data(#"[[1,"0","0","0","100"]] trailing"#.utf8)))
+    }
+
+    func testSeriesPrependsOpenAndAppendsLivePrice() {
+        XCTAssertEqual(
+            DayChartData.series(closes: [65_100, 65_200], openPrice: "65000", livePrice: 65_350),
+            [65_000, 65_100, 65_200, 65_350]
+        )
+        XCTAssertEqual(
+            DayChartData.series(closes: [], openPrice: nil, livePrice: 65_350),
+            []
+        )
     }
 }

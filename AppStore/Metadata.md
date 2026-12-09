@@ -8,35 +8,33 @@
 - **Primary category:** Finance
 - **Price:** Free
 - **Bundle ID:** `attackonmorty.tickbyte`
-- **Version:** 1.1
-- **Build:** 10
+- **Version:** 1.2
+- **Build:** 13
 - **Age rating:** 4+
 
-## What's New (1.1)
+## What's New (1.2)
 
-One focused coin now sits in a large price with today’s sparkline. The other coin is a compact row — click it to promote it.
+• Fresh paper-style panel and new app icon.
+• Choose what shows in your menu bar: ALL, BTC, or ETH.
+• Switch between green-up/red-down and red-up/green-down colours.
+• Smoother price updates and lower idle CPU usage.
 
 ## Promotional text
 
-Real-time BTC and ETH prices, pushed directly to your Mac menu bar through live Binance WebSocket streams—without polling or manual refreshes.
+Live BTC and ETH prices in your Mac menu bar — choose both coins or just one.
 
 ## Description
 
-Tickbyte brings real-time Bitcoin and Ethereum prices to your Mac menu bar using push-based Binance WebSocket streams.
+Live Bitcoin and Ethereum prices (USDT) in your Mac menu bar.
 
-Unlike polling-based price trackers, Tickbyte updates as new trade data arrives. There is no manual refresh and no artificial refresh interval—just a compact, glanceable view that stays out of your way.
+Show both coins or just BTC or ETH on the bar. Click once for today's change and price chart, with a one-click toggle between green-up and red-up colours.
 
-FEATURES
-• Real-time BTC and ETH prices
-• Push-based updates through persistent WebSocket connections
-• UTC trading-day movement and a hand-drawn sparkline for each coin
-• Compact Mac menu bar display
-• No account, ads, analytics, or cloud storage
+• Real-time BTC / USDT and ETH / USDT prices
+• Show ALL, BTC, or ETH in your menu bar
+• Green-up or red-up colour convention
+• Native and lightweight — no account, no ads, no tracking
 
-PRIVACY
-Tickbyte does not collect personal data. Market requests are sent directly from your Mac to Binance.
-
-Market data is provided by Binance and requires an internet connection. Availability and delivery time depend on Binance and your network. Tickbyte is for informational purposes only and does not provide trading, custody, or investment advice.
+Market data by Binance. Informational use only; not investment advice.
 
 ## Keywords
 
@@ -54,10 +52,10 @@ crypto,bitcoin,ethereum,btc,eth,price,ticker,menu bar,market,live
 
 ## Review notes
 
-Tickbyte is a menu bar-only macOS app, so it does not open a Dock window.
+Tickbyte is a menu bar-only macOS app (no Dock window).
 
-1. Launch Tickbyte.
-2. Click the Tickbyte icon in the macOS menu bar.
-3. The panel shows BTC and ETH one above the other — each with its price, UTC trading-day change and sparkline. Click Quit to exit.
+1. Launch Tickbyte and click its ticker in the menu bar.
+2. The dropdown shows live BTC / USDT and ETH / USDT prices from Binance public streams.
+3. Use the bottom controls to switch the menu bar display (ALL / BTC / ETH), swap green/red colours, or quit.
 
-Live prices are received from Binance public WebSocket trade streams. No account or login is required.
+No account or login is required.

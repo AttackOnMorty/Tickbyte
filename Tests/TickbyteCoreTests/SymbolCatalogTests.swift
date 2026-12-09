@@ -30,4 +30,27 @@ final class SymbolCatalogTests: XCTestCase {
         XCTAssertEqual(SymbolCatalog.displayCode(for: "btcusdt"), "BTC")
         XCTAssertEqual(SymbolCatalog.displayCode(for: "ethusdt"), "ETH")
     }
+
+    func testQuoteCodeExtractsUsdt() {
+        XCTAssertEqual(SymbolCatalog.quoteCode(for: "btcusdt"), "USDT")
+        XCTAssertEqual(SymbolCatalog.quoteCode(for: "ethusdt"), "USDT")
+        XCTAssertNil(SymbolCatalog.quoteCode(for: "btceur"))
+    }
+
+    func testMenuBarDisplayResolvesPersistedSymbolsSafely() {
+        XCTAssertEqual(MenuBarDisplay.from(rawSymbols: nil), .all)
+        XCTAssertEqual(MenuBarDisplay.from(rawSymbols: []), .all)
+        XCTAssertEqual(MenuBarDisplay.from(rawSymbols: ["btcusdt"]), .btc)
+        XCTAssertEqual(MenuBarDisplay.from(rawSymbols: ["ethusdt"]), .eth)
+        XCTAssertEqual(MenuBarDisplay.from(rawSymbols: ["btcusdt", "ethusdt"]), .all)
+        XCTAssertEqual(MenuBarDisplay.from(rawSymbols: ["../evil@trade", "ethusdt"]), .eth)
+        XCTAssertEqual(MenuBarDisplay.from(rawSymbols: ["../evil@trade"]), .all)
+    }
+
+    func testMenuBarDisplayMapsToExpectedSymbols() {
+        XCTAssertEqual(MenuBarDisplay.allCases, [.all, .btc, .eth])
+        XCTAssertEqual(MenuBarDisplay.btc.symbols, ["btcusdt"])
+        XCTAssertEqual(MenuBarDisplay.eth.symbols, ["ethusdt"])
+        XCTAssertEqual(MenuBarDisplay.all.symbols, SymbolCatalog.supported)
+    }
 }
